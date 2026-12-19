@@ -884,7 +884,20 @@ let DRAIN_WATCHDOG  = 2500;  // ms di attesa post-fine-coda prima di chiudere pl
 //   ripartire subito conta più del margine, il gap residuo scende sotto soglia fastidio)
 let PRE_BUFFER_MS    = 480;  // ms di audio da accumulare prima di INIZIARE il turno
 let RESUME_BUFFER_MS = 120;  // ms di audio per RIPRENDERE dopo un underrun mid-frase
-let REBUFFER_THRESHOLD = 0;  // se >0, drain si ferma quando audioQ scende sotto questa soglia (anti-scatti)
+// ═══ FIX SCATTI (19/12/2026) — JITTER BUFFER BASATO SUL VANTAGGIO PIANIFICATO ═══
+// Il cuscinetto che protegge dagli scatti NON è la coda audioQ (audio non ancora
+// pianificato) ma il "vantaggio" = quanti ms di audio sono già pianificati nel futuro
+// (nextPlayTime - currentTime). Regole:
+// 1) finché c'è vantaggio, ogni chunk nuovo viene pianificato SUBITO (mai trattenuto);
+// 2) il gate PRE_BUFFER_MS / RESUME_BUFFER_MS si applica SOLO quando la riproduzione
+//    è davvero ferma (inizio turno o buco già avvenuto): accumula e riparte con margine.
+// Il vecchio re-buffering a 3 chunk faceva il contrario: tratteneva chunk già arrivati
+// mentre il vantaggio si esauriva → più scatti proprio nel profilo "Anti-scatti".
+const SCHED_GUARD_MS  = 15;   // sotto questo vantaggio la riproduzione è considerata ferma
+const GATE_MAX_WAIT_MS= 700;  // se non arriva altro audio, non trattenere mai oltre questo tempo
+let gateTimer=null;
+let turnLastEnd=0;            // fine dell'ultimo buffer pianificato nel turno (per misurare i buchi)
+let turnStats={chunks:0, ms:0, underruns:0, gapMs:0, minLead:Infinity};
 const CTX_WATCHDOG_MS = 2000;
 // ═══ ANTI-ECO + BARGE-IN INTELLIGENTE (02/11/2026) ═══
 // ECHO_TAIL_MS: dopo la fine REALE del parlato del robot, il mic resta chiuso
@@ -1032,9 +1045,8 @@ let activeSources=new Set();
 // Lock breve dopo un interrupted: ignora i chunk audio residui del turno interrotto
 // che potrebbero ancora arrivare dopo il flag interrupted, per evitare che ripartano.
 let bargeInLockUntil=0;
-// STEP 5: flag per re-buffering. Quando true, il drain NON applica la soglia REBUFFER_THRESHOLD
-// (cioè può svuotare la coda fino in fondo), perché ci aspettiamo che non arriveranno
-// altri chunk. Settato true su turnComplete/generationComplete, false quando arriva audio nuovo.
+// true = il turno del robot è finito (turnComplete/generationComplete/interrupted):
+// il prossimo chunk audio apre un NUOVO turno (pre-buffer pieno). false durante il parlato.
 let turnRecentlyComplete=true;
 // ═══ FIX A16 (STEP 6) ═══
 // turnAudioStarted = true quando il drain ha già pianificato almeno un buffer del turno
@@ -2775,30 +2787,21 @@ function onMsg(e){
             return; // salta questo part
           }
           if(isRec)recChunks.push(pcm);
-          if(audioQ.length>AUDIO_Q_MAX){audioQ=audioQ.slice(-Math.floor(AUDIO_Q_MAX/2));nextPlayTime=0;}
-          // ═══ FIX A16 (STEP 6) — gate avvio/ripresa TEMPO-BASED ═══
-          // Se questo è il PRIMO chunk dopo una fine turno (turnRecentlyComplete era
-          // ancora true), siamo all'inizio di un NUOVO turno: richiedi il pre-buffer
-          // pieno (PRE_BUFFER_MS). Se invece siamo a metà turno e il drain si era
-          // fermato per underrun, riparti appena ci sono RESUME_BUFFER_MS accodati:
-          // era QUESTO il difetto della pausa da ~1s a metà frase (il vecchio gate
-          // a 12 chunk valeva anche per la ripresa).
+          if(audioQ.length>AUDIO_Q_MAX){audioQ=audioQ.slice(-Math.floor(AUDIO_Q_MAX/2));dbgWarn('⚠️ coda audio piena: scartati chunk vecchi');}
+          // Primo chunk dopo una fine turno = NUOVO turno → pre-buffer pieno (PRE_BUFFER_MS).
           const isNewTurn = turnRecentlyComplete; // catturato PRIMA di azzerarlo
+          if(isNewTurn){
+            turnAudioStarted = false;
+            turnLastEnd = 0;
+            turnStats = {chunks:0, ms:0, underruns:0, gapMs:0, minLead:Infinity};
+          }
           audioQ.push(pcm);
-          if(isNewTurn) turnAudioStarted = false; // nuovo turno → pre-buffer pieno
+          turnStats.chunks++; turnStats.ms += pcm.length/24;
           // FIX ECO: se riparte a parlare prima che il mic sia stato riaperto, annulla
           // la riapertura programmata (altrimenti il mic si riaprirebbe a metà frase).
           if(isNewTurn && turnEndTimer){ clearTimeout(turnEndTimer); turnEndTimer=null; }
-          // STEP 5: nuovo chunk = siamo in mezzo a un turno, re-buffering ATTIVO
           turnRecentlyComplete = false;
-          const needMs = turnAudioStarted ? RESUME_BUFFER_MS : PRE_BUFFER_MS;
-          if(!playing && queuedMs() >= needMs) drain();
-          // STEP 5: se siamo in re-buffering attivo (playing=true ma drain fermo per soglia),
-          // appena la coda risale sopra la soglia, riavvia drain. Senza questa riga
-          // il drain potrebbe restare in attesa anche se ci sono chunk a sufficienza.
-          else if(playing && REBUFFER_THRESHOLD > 0 && audioQ.length >= REBUFFER_THRESHOLD && !drainWatchdog){
-            drain();
-          }
+          pumpAudio(false);
           // Stima costi (fallback) per FEEDBACK VISIVO durante la riproduzione.
           // Viene azzerata a ogni usageMetadata, dove il valore esatto del turno
           // si aggiunge a tok.ao. Senza azzeramento avremmo doppio conteggio.
@@ -2847,8 +2850,15 @@ function onMsg(e){
           speechEndAt = Math.max(nextPlayTime, audioCtx.currentTime) + queuedMs()/1000;
         }
       }catch{}
+      // Riepilogo audio del turno (diagnostica scatti, visibile nella console AUDIO)
+      if(turnStats.chunks){
+        dbgAudio('🎧 Turno audio: '+turnStats.chunks+' chunk (media '+Math.round(turnStats.ms/turnStats.chunks)+'ms) · '
+          +(turnStats.underruns?('⚠️ '+turnStats.underruns+' scatti, buchi totali '+Math.round(turnStats.gapMs)+'ms'):'nessuno scatto')
+          +' · vantaggio minimo '+(isFinite(turnStats.minLead)?Math.round(turnStats.minLead)+'ms':'n/d')
+          +' · profilo '+(document.getElementById('selAudioProfile')?.value||'?'));
+      }
       audioQ.push(new Int16Array(OUTPUT_SR));
-      if(!playing) drain();
+      pumpAudio(true); // fine turno: suona tutto quello che resta, niente attese
       // FIX A16 (STEP 6): reset DOPO l'eventuale drain del tail (che lo rimetterebbe a true).
       // Così il primo chunk del prossimo turno troverà il gate di avvio pieno (PRE_BUFFER_MS).
       turnAudioStarted = false;
@@ -2893,6 +2903,7 @@ function onMsg(e){
       micReleasePending=false; interactionBusy=false;
       if(micReleaseFallback){ clearTimeout(micReleaseFallback); micReleaseFallback=null; }
       if(drainWatchdog){ clearTimeout(drainWatchdog); drainWatchdog=null; }
+      if(gateTimer){ clearTimeout(gateTimer); gateTimer=null; }
       bargeInLockUntil = Date.now() + 150; // ignora chunk residui in volo per 150ms (sufficiente su WiFi, non taglia nuove risposte)
       finalizeRobot(); // chiude in chat l'eventuale frase robot parziale
       dbg('🛑 Barge-in (interrupted) · flush '+flushed+' source · lock 150ms');
@@ -3028,6 +3039,7 @@ function disc(clearHandle=false){
   setRobotSpeaking(false);
   releaseWakeLock(); // rilascia lo schermo (verrà riacquisito al prossimo onopen)
   if(drainWatchdog){clearTimeout(drainWatchdog);drainWatchdog=null;}
+  if(gateTimer){clearTimeout(gateTimer);gateTimer=null;}
   // sessionHandle: azzerato solo su disconnessione volontaria.
   // In riconnessione automatica viene mantenuto per session resumption.
   if(clearHandle){
@@ -3155,6 +3167,31 @@ function stopAllSources(){
   return n;
 }
 
+// Decide se pianificare subito l'audio in coda o aspettare il pre-buffer.
+// force=true (fine turno / timeout): pianifica tutto senza attese.
+function leadMs(){
+  if(!audioCtx || !nextPlayTime) return 0;
+  return (nextPlayTime - audioCtx.currentTime)*1000;
+}
+function pumpAudio(force){
+  if(gateTimer){ clearTimeout(gateTimer); gateTimer=null; }
+  if(!audioCtx || !audioQ.length) return;
+  const lead = leadMs();
+  const running = turnAudioStarted && lead > SCHED_GUARD_MS;
+  if(running){
+    if(lead < turnStats.minLead) turnStats.minLead = lead;
+  } else if(!force){
+    const need = turnAudioStarted ? RESUME_BUFFER_MS : PRE_BUFFER_MS;
+    if(queuedMs() < need){
+      // Riproduzione ferma e cuscinetto non ancora pieno: aspetta altro audio,
+      // ma mai all'infinito (es. ultima sillaba corta prima del turnComplete).
+      gateTimer = setTimeout(()=>{ gateTimer=null; pumpAudio(true); }, GATE_MAX_WAIT_MS);
+      return;
+    }
+  }
+  drain();
+}
+
 async function drain(){
   if(drainWatchdog){clearTimeout(drainWatchdog);drainWatchdog=null;}
   if(!audioCtx||!audioQ.length){playing=false;return;}
@@ -3180,31 +3217,6 @@ async function drain(){
   // Svuota tutta la coda in un ciclo sincrono, pianificando ogni buffer
   // con timestamp preciso — nessun gap, nessuna latenza di callback
   while(audioQ.length > 0){
-    // ═══ STEP 5 — RE-BUFFERING (anti-scatti) ═══
-    // Se il profilo Anti-scatti è attivo (REBUFFER_THRESHOLD>0) e la coda scende
-    // sotto soglia mid-frase (turnRecentlyComplete=false), ferma il drain in modo
-    // controllato: aspetta che arrivino altri chunk prima di continuare.
-    // Questo previene gli scatti tipo "ci vediamo prossima...mente" causati da
-    // chunk in ritardo: invece di esaurire la coda e ricominciare, freniamo qui.
-    // Il drain riprende automaticamente via setTimeout o quando arriva un nuovo chunk.
-    if(REBUFFER_THRESHOLD > 0 && audioQ.length < REBUFFER_THRESHOLD && !turnRecentlyComplete){
-      dbg('⏸ re-buffering: coda='+audioQ.length+' < soglia='+REBUFFER_THRESHOLD+' · aspetto chunk');
-      // Non azzeriamo playing: gli onChunk continuano a entrare in audioQ.
-      // Ri-controlliamo tra 80ms (un chunk a 40ms = 2 chunk di tempo).
-      if(drainWatchdog){clearTimeout(drainWatchdog);}
-      drainWatchdog=setTimeout(()=>{
-        drainWatchdog=null;
-        // riavvia drain solo se ancora in attesa (playing=true e coda non vuota)
-        if(playing && audioQ.length > 0) drain();
-        else if(audioQ.length === 0){
-          // se la coda è ancora vuota dopo 80ms, probabilmente è fine turno
-          // (anche senza flag turnComplete formale): sblocca lo stato.
-          playing=false;
-          nextPlayTime=0;
-        }
-      }, 80);
-      return; // esce dal drain, riprenderà dal setTimeout
-    }
     const pcm = audioQ.shift();
     const f = new Float32Array(pcm.length);
     for(let i=0;i<pcm.length;i++) f[i]=pcm[i]/(pcm[i]<0?0x8000:0x7FFF);
@@ -3229,11 +3241,16 @@ async function drain(){
       const HEADROOM_RESTART = PLATFORM.isAndroid ? 0.05 : 0.02;
       const startAt = Math.max(audioCtx.currentTime + HEADROOM_RESTART, nextPlayTime);
       // Log diagnostico: traccia quando ricominciamo da zero (gap udibile potenziale)
-      if(nextPlayTime <= audioCtx.currentTime){
-        dbg('🔄 drain restart: nextPlayTime era nel passato, applico headroom '+(HEADROOM_RESTART*1000)+'ms');
+      // Buco a metà turno (underrun): la riproduzione si era fermata prima dell'arrivo di
+      // nuovo audio. Lo contiamo per il riepilogo di fine turno.
+      if(turnLastEnd && startAt > turnLastEnd + 0.005){
+        const gap=(startAt-turnLastEnd)*1000;
+        turnStats.underruns++; turnStats.gapMs+=gap;
+        dbgWarn('⏸ scatto audio: buco di '+Math.round(gap)+'ms (arrivo audio in ritardo dalla rete)');
       }
       src.start(startAt);
       nextPlayTime = startAt + buf.duration;
+      turnLastEnd = nextPlayTime;
       // STEP 4 BARGE-IN: registra il source attivo per poterlo fermare su interrupted.
       // onended lo rimuove dal Set quando finisce naturalmente (così il Set non cresce).
       activeSources.add(src);
@@ -3251,8 +3268,8 @@ async function drain(){
       }
     }catch(ex){
       dbg('❌ drain errore su chunk: '+ex.message);
-      // Salta il chunk difettoso e continua
-      nextPlayTime=0; // reset scheduling dopo errore
+      // Salta il chunk difettoso e continua (nextPlayTime NON va azzerato:
+      // farebbe partire il chunk successivo sopra quelli già pianificati)
     }
   }
 
@@ -3260,7 +3277,7 @@ async function drain(){
   // (l'API manda delta in modo asincrono — potrebbero arrivare altri chunk)
   if(audioQ.length === 0){
     playing=false;
-    // Non serve un loop di polling: onMsg chiamerà drain() se playing===false
+    // Nessun polling: ogni nuovo chunk passa da pumpAudio()
   }
 }
 
@@ -3765,28 +3782,20 @@ function oSilMan(v){document.getElementById('vSilMan').textContent=v+' ms';}
 // Effetto immediato: nessuna riconnessione necessaria (sono solo parametri client).
 // ═══════════════════════════════════════════════════════════════
 function applyAudioProfile(name){
+  // PRE_BUFFER_MS:    cuscinetto accumulato prima della prima parola di ogni risposta.
+  //                   Resta come vantaggio per tutto il turno: più alto = più tolleranza ai ritardi di rete.
+  // RESUME_BUFFER_MS: cuscinetto per ripartire dopo un eventuale buco a metà frase.
   switch(name){
     case 'reactive':
-      PRE_BUFFER_MS     = 320;
-      RESUME_BUFFER_MS  = 100;
-      DRAIN_WATCHDOG    = 1500;
-      REBUFFER_THRESHOLD= 0;       // OFF: drain non si ferma mai mid-flusso
-      break;
+      PRE_BUFFER_MS=320; RESUME_BUFFER_MS=100; DRAIN_WATCHDOG=1500; break;
     case 'antiscatti':
-      PRE_BUFFER_MS     = 800;
-      RESUME_BUFFER_MS  = 200;
-      DRAIN_WATCHDOG    = 4000;
-      REBUFFER_THRESHOLD= 3;        // ON: se la coda scende sotto 3 chunk mid-frase, drain si ferma e aspetta
-      break;
+      PRE_BUFFER_MS=800; RESUME_BUFFER_MS=300; DRAIN_WATCHDOG=4000; break;
     case 'balanced':
     default:
-      PRE_BUFFER_MS     = 480;
-      RESUME_BUFFER_MS  = 120;
-      DRAIN_WATCHDOG    = 2500;
-      REBUFFER_THRESHOLD= 0;
-      break;
+      PRE_BUFFER_MS=480; RESUME_BUFFER_MS=150; DRAIN_WATCHDOG=2500; break;
   }
-  dbg('🎚 Profilo audio: '+name+' · pre-buffer='+PRE_BUFFER_MS+'ms · ripresa='+RESUME_BUFFER_MS+'ms · watchdog='+DRAIN_WATCHDOG+'ms · rebuffer='+(REBUFFER_THRESHOLD||'off'));
+  dbg('🎚 Profilo audio: '+name+' · cuscinetto iniziale='+PRE_BUFFER_MS+'ms · ripresa='+RESUME_BUFFER_MS+'ms');
+
 }
 
 function onAudioProfileChange(silent){
@@ -3798,13 +3807,13 @@ function onAudioProfileChange(silent){
   applyAudioProfile(mode);
   let txt='', border='var(--green)';
   if(mode==='reactive'){
-    txt='⚡ Pre-buffer 320ms · ripresa underrun 100ms · watchdog 1.5s · NO re-buffering. Reattività massima ma se la rete è instabile potresti sentire micro-pause in mezzo alle frasi.';
+    txt='⚡ Cuscinetto 320ms · ripresa 100ms. Il robot risponde prima; con rete instabile possono esserci micro-pause a metà frase.';
     border='var(--yellow,#e0a800)';
   }else if(mode==='antiscatti'){
-    txt='🛡 Pre-buffer 800ms · ripresa underrun 200ms · watchdog 4s · re-buffering ON (soglia 3). Riproduzione fluida senza scatti, al costo di ~300ms in più di latenza iniziale. Consigliato in caso di WiFi instabile o se senti micro-pause mid-frase.';
+    txt='🛡 Cuscinetto 800ms · ripresa 300ms. Ogni risposta parte ~0,3s dopo rispetto al Bilanciato, ma assorbe i ritardi della rete: consigliato con WiFi o 4G instabile (fiere).';
     border='var(--green)';
   }else{
-    txt='⚖️ Pre-buffer 480ms · ripresa underrun 120ms · watchdog 2.5s · NO re-buffering. Compromesso standard, latenza moderata. Se vedi scatti mid-frase, prova "Anti-scatti".';
+    txt='⚖️ Cuscinetto 480ms · ripresa 150ms. Compromesso standard. Se nella console AUDIO vedi "scatto audio", passa ad Anti-scatti.';
     border='var(--green)';
   }
   info.textContent=txt;
