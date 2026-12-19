@@ -520,51 +520,29 @@
     </div>
     <div class="f"><label>Modello AI</label>
       <select id="selModel">
-        <option value="gemini-3.1-flash-live-preview" selected>Gemini 3.1 Flash Live ✨ NEW</option>
-        <option value="gemini-2.5-flash-native-audio-preview-12-2025">Gemini 2.5 Flash NA Dec-2025 ✅</option>
-        <option value="gemini-2.5-flash-native-audio-preview-09-2025">Gemini 2.5 Flash NA Sep-2025</option>
-        <option value="gemini-3.8-live">Gemini 3.8 Live 🧪 GA (in test)</option>
-        <option value="gemini-3.8-live-extended-thinking">Gemini 3.8 Live Extended Thinking 🎙 Interviste (sperimentale)</option>
+        <option value="gemini-live-1" selected>Gemini Live 1 ✨ consigliato</option>
+        <option value="gemini-4-live">Gemini 4 Live (riconoscimento persone)</option>
+        <option value="gemini-3.8-live">Gemini 3.8 Live (riserva)</option>
       </select>
     </div>
   </div>
-  <!-- Thinking Level (solo Gemini 3.1) — Thinking Budget (solo Gemini 2.5 native-audio) -->
-  <div id="pThink25" style="display:none">
+  <!-- Ragionamento: unico menu per Gemini Live 1 e Gemini 4 Live (il 3.8 Live non lo supporta) -->
+  <div id="pThink" style="display:none">
     <div class="f" style="margin-top:8px">
-      <label>Thinking (Gemini 2.5 native-audio)</label>
-      <select id="selThink25">
-        <option value="0" selected>Disabilitato — minima latenza (consigliato live)</option>
-        <option value="-1">Dinamico — Gemini decide</option>
-        <option value="1024">Budget basso (1024 token)</option>
-        <option value="4096">Budget medio (4096 token)</option>
+      <label>Ragionamento</label>
+      <select id="selThink">
+        <option value="MINIMAL" selected>Minimal — risposte immediate (consigliato live)</option>
+        <option value="LOW">Low — ragiona un po' (interviste)</option>
+        <option value="MEDIUM">Medium — risposte più costruite</option>
+        <option value="HIGH">High — massima profondità, pause più lunghe</option>
       </select>
-    </div>
-  </div>
-  <div id="pThink31" style="display:none">
-    <div class="f" style="margin-top:8px">
-      <label>Thinking Level (Gemini 3.1)</label>
-      <select id="selThink31">
-        <option value="minimal" selected>Minimal — latenza minima (consigliato live)</option>
-        <option value="low">Low</option>
-        <option value="medium">Medium</option>
-        <option value="high">High — massima qualità</option>
-      </select>
-    </div>
-  </div>
-  <div id="pThink38x" style="display:none">
-    <div class="f" style="margin-top:8px">
-      <label>Ragionamento (3.8 Extended Thinking)</label>
-      <select id="selThink38x">
-        <option value="low" selected>Low — più rapido (consigliato per iniziare)</option>
-        <option value="medium">Medium — risposte più costruite</option>
-        <option value="high">High — massima profondità, pause più lunghe</option>
-      </select>
+      <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);margin-top:4px">Low/Medium/High: il robot può dire una frase d'attesa mentre ragiona · vale dalla prossima connessione</div>
     </div>
   </div>
   <div class="trow" style="margin-top:8px">
     <div>
       <div class="tlbl">🔎 Ricerca Google</div>
-      <div class="tsub">Il robot può cercare su internet quando serve un dato · 3.8 Live ed Extended · vale dalla prossima connessione</div>
+      <div class="tsub">Il robot può cercare su internet quando serve un dato · vale dalla prossima connessione</div>
     </div>
     <label class="tsw"><input type="checkbox" id="chkSearch"><span class="ts"></span></label>
   </div>
@@ -873,17 +851,14 @@ const INPUT_SR=16000, OUTPUT_SR=24000;
 // Token rate: ~32 TPS audio, ~258 TPS video (preview risoluzione MEDIA)
 // Prezzi per 1M di token in USD (input/output). Fonte: ai.google.dev/gemini-api/docs/pricing
 // NOTA: questi sono i prezzi AUDIO (la modalità dominante per il robot).
-// Su 3.1 il text input ($0.75) e text output ($4.50) sono più economici dell'audio
+// Il text input ($0.75) e text output ($4.50) sono più economici dell'audio
 // ($3 in / $12 out) ma il tuo uso è prevalentemente audio, quindi sovrastimiamo di poco.
 const PRICES={
-  'gemini-2.5-flash-native-audio-preview-09-2025':{ai:3.0,ao:12.0},
-  'gemini-2.5-flash-native-audio-preview-12-2025':{ai:3.0,ao:12.0},
-  'gemini-2.5-flash-native-audio-latest':{ai:3.0,ao:12.0},
-  'gemini-3.1-flash-live-preview':{ai:3.0,ao:12.0},
-  // 3.8 Live: stessa tabella prezzi ufficiale del 3.1 (ai.google.dev/gemini-api/docs/pricing, set. 2026)
-  'gemini-3.8-live':{ai:3.0,ao:12.0},
-  // Extended: stessa riga prezzi del 3.8 Live, ma i token di ragionamento si pagano come output
-  'gemini-3.8-live-extended-thinking':{ai:3.0,ao:12.0}
+  // Prezzi audio ufficiali (ai.google.dev, dic. 2026): identici sui tre modelli.
+  // I token di ragionamento si pagano come output.
+  'gemini-live-1':{ai:3.0,ao:12.0},
+  'gemini-4-live':{ai:3.0,ao:12.0},
+  'gemini-3.8-live':{ai:3.0,ao:12.0}
 };
 // Tassi token (per stima, sovrascritti da usageMetadata quando arriva)
 const TOK_RATE_AUDIO_IN=32, TOK_RATE_AUDIO_OUT=32, TOK_RATE_VIDEO=258;
@@ -935,49 +910,46 @@ const WS_KEEPALIVE_MS = 30000; // ping cliente per mantenere viva la TCP
 // Attesa rilascio camera tra uno switch e l'altro. iOS è lento a liberare
 // l'hardware camera (~350ms); Android di solito basta meno. Valore scelto a runtime.
 let CAM_RELEASE_MS    = 350;
-const MODELS_NATIVE_AUDIO = ['gemini-2.5-flash-native-audio-preview-09-2025','gemini-2.5-flash-native-audio-preview-12-2025','gemini-2.5-flash-native-audio-latest'];
-const MODELS_LIVE_31 = ['gemini-3.1-flash-live-preview'];
-// ═══ GEMINI 3.8 LIVE (GA, 15 set 2026) ═══
-// Differenze rispetto al 3.1, dalla guida di migrazione ufficiale
-// (ai.google.dev/gemini-api/docs/models/gemini-3.8-live):
-// - thinkingLevel NON supportato → non va inviato. Garantito automaticamente:
-//   il 3.8 non è in MODELS_LIVE_31 né in MODELS_NATIVE_AUDIO, quindi sendSetup
-//   non aggiunge alcun thinkingConfig e il pannello Thinking resta nascosto.
-// - Function calling ASINCRONO di default → sul tool visione impostiamo
-//   behavior:'BLOCKING' (modalità sincrona, come il 3.1) per non far parlare
-//   il robot "alla cieca" prima di ricevere la foto.
-// - Proactive audio sempre attivo, affective dialog rimosso: questo file non
-//   invia nessuno dei due parametri, quindi nessuna modifica necessaria.
-// ═══ GEMINI 3.8 LIVE EXTENDED THINKING (06/11/2026) ═══
-// Stesso protocollo del 3.8 Live, con ragionamento in background regolabile
-// (thinkingLevel: low | medium | high — 'minimal' NON supportato).
-// Differenze che l'app deve gestire (doc aistudio.google.com/docs/live-api/thinking):
-// - function calling SOLO asincrono: behavior:'NON_BLOCKING', niente BLOCKING
-//   né scheduling → il tool visione viene dichiarato NON_BLOCKING;
-// - turnComplete NON vuol dire più "ho finito": il modello può dire una frase
-//   d'attesa (turnComplete + interactionStatus IN_PROGRESS) e poi continuare.
-//   Il mic si riapre solo quando interactionStatus torna IDLE.
-const MODELS_LIVE_38_EXT = ['gemini-3.8-live-extended-thinking'];
-// Il 3.8 Extended eredita tutti i rami del 3.8 (niente temperature opzionale,
-// sendSess via realtimeInput.text) tranne il tool visione, gestito a parte.
-const MODELS_LIVE_38 = ['gemini-3.8-live', ...MODELS_LIVE_38_EXT];
+// ═══ MODELLI LIVE (aggiornato 19/12/2026, doc ufficiale Gemini API) ═══
+// Rimossi: 3.1 Flash Live e 2.5 native audio (chiusura dal 17/11/2026), 3.8 Extended
+// (sostituito da Gemini 4 Live / Live 1 con ragionamento Low-High).
+// thinking:    accetta thinkingConfig.thinkingLevel (MINIMAL | LOW | MEDIUM | HIGH)
+// ctxUpdate:   istruzioni aggiornabili a sessione aperta con {contextUpdate:{systemInstruction}}
+// faceSeed:    accetta setup.historyConfig + turni 'model' (foto di riferimento).
+//              Gemini Live 1 NON li accetta su BidiGenerateContent (doc modello).
+const MODEL_CAPS = {
+  'gemini-live-1':   { thinking:true,  ctxUpdate:true,  faceSeed:false },
+  'gemini-4-live':   { thinking:true,  ctxUpdate:true,  faceSeed:true  },
+  'gemini-3.8-live': { thinking:false, ctxUpdate:false, faceSeed:true  }
+};
+const DEFAULT_MODEL = 'gemini-live-1';
+function modelCaps(m){ return MODEL_CAPS[m] || MODEL_CAPS[DEFAULT_MODEL]; }
+function currentModel(){ return document.getElementById('selModel')?.value || DEFAULT_MODEL; }
+// Livello di ragionamento effettivo (null = non inviato). Low/Medium/High = "ragionamento
+// profondo": funzioni solo NON_BLOCKING e fine turno reale segnalata da interactionStatus IDLE.
+function thinkingLevelFor(m){
+  if(!modelCaps(m).thinking) return null;
+  const v = document.getElementById('selThink')?.value || 'MINIMAL';
+  return ['MINIMAL','LOW','MEDIUM','HIGH'].includes(v) ? v : 'MINIMAL';
+}
+function isDeepThinking(m){ const l=thinkingLevelFor(m); return !!l && l!=='MINIMAL'; }
 // Ricerca Google (grounding): strumento lato server, il modello decide da solo
-// quando cercare. Costo: 5.000 ricerche/mese gratis (condivise tra i Gemini 3),
-// poi 14 $ ogni 1.000. Funziona su 3.8 Live ed Extended.
+// quando cercare. Costo: 5.000 ricerche/mese gratis (condivise tra i Gemini 3+),
+// poi 14 $ ogni 1.000. Supportata su tutti e tre i modelli.
 const LS_SEARCH = 'gemini_google_search';
-const LS_THINK38X = 'gemini_think38x';
-// interactionStatus (solo Extended): true = il modello sta ancora ragionando/cercando.
+const LS_THINK = 'gemini_think_level';
+const LS_MODEL = 'gemini_model';
+let sessionModel = null; // modello con cui è stata aperta la sessione corrente
+// interactionStatus (solo con ragionamento Low-High): true = il modello sta ancora ragionando/cercando.
 let interactionBusy = false;
 // true = è arrivato turnComplete ma il modello era ancora IN_PROGRESS:
 // la riapertura del mic aspetta l'IDLE.
 let micReleasePending = false;
 let micReleaseFallback = null; // sicurezza: se l'IDLE non arriva mai, riapri comunque
 const INTERACTION_IDLE_FALLBACK_MS = 20000;
-// temperature è stata deprecata a luglio 2026 per i modelli testuali, ma la guida
-// di migrazione del 3.8 Live non ne parla: non è documentato se venga accettata.
-// true  = invia temperature come per il 3.1 (comportamento identico).
-// false = la omette SOLO per il 3.8 (usare se il setup 3.8 viene rifiutato).
-const SEND_TEMPERATURE_38 = true;
+// temperature: la doc dei modelli nuovi non la cita, ma è un campo standard di
+// generationConfig. false = non inviarla (usare se il setup venisse rifiutato).
+const SEND_TEMPERATURE = true;
 
 // ═══════════════════════════════════════════════════════════════
 // PLATFORM — rilevamento OS una tantum (file unico universale)
@@ -1122,7 +1094,7 @@ const SNAP_COOLDOWN_MS=3000;
 
 // ═══ VISIONE VIA FUNCTION CALLING (tool "guarda_davanti") ═══════════
 // Interruttore unico: true = il modello decide QUANDO guardare chiamando il tool
-// (riconoscimento sull'audio, non sul testo trascritto) e su Gemini 3.1 si BLOCCA
+// (riconoscimento sull'audio, non sul testo trascritto) e, con behavior BLOCKING, si BLOCCA
 // finché non gli inviamo la toolResponse → niente descrizione "alla cieca".
 // Messo a false, l'app torna ESATTAMENTE al comportamento precedente (nessun tool
 // nel setup, vecchio trigger testuale keyword riattivo, vecchie regole visione).
@@ -1320,10 +1292,24 @@ function init(){
     const cs=document.getElementById('chkSearch');
     cs.checked = localStorage.getItem(LS_SEARCH)==='1';
     cs.addEventListener('change', ()=>{ try{ localStorage.setItem(LS_SEARCH, cs.checked?'1':'0'); }catch{} });
-    const t38=document.getElementById('selThink38x');
-    const tv=localStorage.getItem(LS_THINK38X);
-    if(tv && ['low','medium','high'].includes(tv)) t38.value=tv;
-    t38.addEventListener('change', ()=>{ try{ localStorage.setItem(LS_THINK38X, t38.value); }catch{} });
+    const th=document.getElementById('selThink');
+    const tv=localStorage.getItem(LS_THINK);
+    if(tv && ['MINIMAL','LOW','MEDIUM','HIGH'].includes(tv)) th.value=tv;
+    th.addEventListener('change', ()=>{ try{ localStorage.setItem(LS_THINK, th.value); }catch{} });
+    // Modello scelto: ricordato tra un riavvio e l'altro (solo se ancora in elenco)
+    const sm=document.getElementById('selModel');
+    const mv=localStorage.getItem(LS_MODEL);
+    if(mv && MODEL_CAPS[mv]) sm.value=mv;
+    sm.addEventListener('change', ()=>{
+      try{ localStorage.setItem(LS_MODEL, sm.value); }catch{}
+      // La ripresa di sessione non può cambiare modello (doc API): scarta l'handle vecchio.
+      if(sessionHandle){
+        sessionHandle=null;
+        try{ sessionStorage.removeItem(SS_SESSION_HANDLE); }catch{}
+        dbg('🔁 Modello cambiato → la prossima connessione apre una sessione nuova');
+      }
+      if(connected) toast('Modello cambiato: disconnetti e riconnetti per usarlo');
+    });
   }catch{}
   // Ripristina sensibilità barge-in (porta anti-eco)
   try{
@@ -1424,14 +1410,8 @@ function init(){
 
 // Mostra/nasconde pannello thinking in base al modello scelto
 function updThinkUI(){
-  const m=document.getElementById('selModel').value;
-  const p25=document.getElementById('pThink25');
-  const p31=document.getElementById('pThink31');
-  const p38x=document.getElementById('pThink38x');
-  if(MODELS_NATIVE_AUDIO.includes(m)){ p25.style.display=''; p31.style.display='none'; }
-  else if(MODELS_LIVE_31.includes(m)){ p25.style.display='none'; p31.style.display=''; }
-  else { p25.style.display='none'; p31.style.display='none'; }
-  if(p38x) p38x.style.display = MODELS_LIVE_38_EXT.includes(m) ? '' : 'none';
+  const p=document.getElementById('pThink');
+  if(p) p.style.display = modelCaps(currentModel()).thinking ? '' : 'none';
 }
 
 function onAutoMuteChange(){
@@ -2149,8 +2129,8 @@ async function conn(){
       }
     }, 5000);
     const model=document.getElementById('selModel').value;
-    // v1alpha solo per modelli legacy 'gemini-live-*'. Tutti gli attuali (2.5 NA, 3.1, 2.0) usano v1beta.
-    const apiVer=model.startsWith('gemini-live-')?'v1alpha':'v1beta';
+    // Tutti i modelli Live attuali usano v1beta (endpoint BidiGenerateContent della doc).
+    const apiVer='v1beta';
     const GEMINI_WS=GEMINI_WS_BASE+'.'+apiVer+'.GenerativeService.BidiGenerateContent';
     const url=GEMINI_WS+'?key='+API_KEY;
     dbg('🌐 WS → '+apiVer+' · '+model);
@@ -2249,6 +2229,7 @@ const GEMINI_VOICES=[
 
 function sendSetup(){
   const model=document.getElementById('selModel').value;
+  sessionModel=model;
   let voice=document.getElementById('selVoice').value||activeVoice;
   // Mappatura voci legacy OpenAI → Gemini (per compatibilità personaggi importati)
   const voiceMap={alloy:'Aoede',ash:'Charon',ballad:'Kore',coral:'Leda',echo:'Fenrir',sage:'Orus',shimmer:'Aoede',verse:'Puck',cedar:'Umbriel',marin:'Zephyr'};
@@ -2259,8 +2240,9 @@ function sendSetup(){
     document.getElementById('selVoice').value=mapped;
   }
   const instructions=buildSystemPrompt();
-  const isNativeAudio = MODELS_NATIVE_AUDIO.includes(model);
-  const isLive31 = MODELS_LIVE_31.includes(model);
+  const caps = modelCaps(model);
+  const thinkLevel = thinkingLevelFor(model);
+  const deepThinking = isDeepThinking(model);
   const temperature = parseFloat(document.getElementById('selTemp').value||'0.8');
 
   dbg('📋 Setup: '+model+' voce:'+voice+' temp:'+temperature);
@@ -2274,26 +2256,14 @@ function sendSetup(){
       // languageCode lasciato libero per auto-detect multilingua (turisti stranieri)
     }
   };
-  // Thinking config: divergente tra Gemini 2.5 native-audio e Gemini 3.1
-  if(isNativeAudio){
-    const tb = parseInt(document.getElementById('selThink25')?.value ?? '0');
-    generationConfig.thinkingConfig = {thinkingBudget: tb};
-  } else if(isLive31){
-    const lv = document.getElementById('selThink31')?.value || 'minimal';
-    generationConfig.thinkingConfig = {thinkingLevel: lv};
+  // Ragionamento: solo Gemini Live 1 / 4 Live. Il 3.8 Live non lo accetta → non inviato.
+  if(thinkLevel){
+    generationConfig.thinkingConfig = {thinkingLevel: thinkLevel};
+    dbg('🧠 Ragionamento: '+thinkLevel+(deepThinking?' (profondo: funzioni NON_BLOCKING, fine turno su IDLE)':' (veloce)'));
   }
-  // Solo Gemini 3.8: nessun thinkingConfig (già garantito sopra) e temperature
-  // opzionale tramite SEND_TEMPERATURE_38. Il 3.1 non entra mai in questo ramo.
-  const isLive38 = MODELS_LIVE_38.includes(model);
-  const isLive38Ext = MODELS_LIVE_38_EXT.includes(model);
-  if(isLive38Ext){
-    const lv = document.getElementById('selThink38x')?.value || 'low';
-    generationConfig.thinkingConfig = {thinkingLevel: lv};
-    dbg('🧠 3.8 Extended Thinking · ragionamento: '+lv);
-  }
-  if(isLive38 && !SEND_TEMPERATURE_38){
+  if(!SEND_TEMPERATURE){
     delete generationConfig.temperature;
-    dbg('ℹ️ 3.8: temperature omessa (SEND_TEMPERATURE_38=false)');
+    dbg('ℹ️ temperature omessa (SEND_TEMPERATURE=false)');
   }
 
   // ── setup principale ─────────────────────────────────────────────
@@ -2359,24 +2329,16 @@ function sendSetup(){
   // Dichiara "guarda_davanti" per tutta la sessione. Solo dichiarato: se nessuno
   // chiede di guardare, il modello non lo chiama mai e la conversazione è invariata.
   if(VISION_TOOL_ENABLED){
-    if(isLive38Ext){
-      // Extended: solo function calling asincrono (BLOCKING darebbe errore, niente scheduling).
-      // Il flusso visione resta lo stesso: alla prima richiesta il robot dice una frase
-      // d'attesa e descrive quando l'immagine è nel contesto.
-      setup.tools = [{ functionDeclarations: [Object.assign({}, VISION_TOOL_DECL, {behavior:'NON_BLOCKING'})] }];
-    } else if(isLive38){
-      // 3.8: function calling asincrono di default → forziamo BLOCKING così il
-      // modello aspetta la toolResponse (foto) come sul 3.1. Copia dell'oggetto:
-      // VISION_TOOL_DECL originale resta intatto per tutti gli altri modelli.
-      setup.tools = [{ functionDeclarations: [Object.assign({}, VISION_TOOL_DECL, {behavior:'BLOCKING'})] }];
-    } else {
-      setup.tools = [{ functionDeclarations: [VISION_TOOL_DECL] }];
-    }
+    // Su tutti i modelli attuali le funzioni sono NON_BLOCKING di default (doc tool use).
+    // Ragionamento veloce / 3.8 → BLOCKING: il robot aspetta la foto prima di parlare.
+    // Ragionamento Low-High → solo NON_BLOCKING (BLOCKING darebbe errore): il robot dice
+    // una frase d'attesa e descrive quando l'immagine è nel contesto.
+    const behavior = deepThinking ? 'NON_BLOCKING' : 'BLOCKING';
+    setup.tools = [{ functionDeclarations: [Object.assign({}, VISION_TOOL_DECL, {behavior})] }];
   }
   // ── Ricerca Google (grounding) ───────────────────────────────────
-  // Solo sui 3.8 (Live ed Extended), dove è documentata. Strumento lato server:
-  // nessun toolCall arriva all'app, Gemini cerca e risponde da solo.
-  if(isLive38 && document.getElementById('chkSearch')?.checked){
+  // Strumento lato server: nessun toolCall arriva all'app, Gemini cerca e risponde da solo.
+  if(document.getElementById('chkSearch')?.checked){
     setup.tools = (setup.tools || []).concat([{ googleSearch: {} }]);
     dbg('🔎 Ricerca Google attiva per questa sessione');
   }
@@ -2385,7 +2347,12 @@ function sendSetup(){
   // Solo su sessione NUOVA e solo se il messaggio è già costruito (regole 2 e 3).
   // Senza foto attive non si aggiunge nulla: setup identico a prima.
   pendingFaceSeedMsg=null;
-  if(!sessionHandle && !faceSeedDisabled){
+  const nFaceActive = faceList.filter(f=>f.active).length;
+  if(!sessionHandle && !faceSeedDisabled && nFaceActive && !caps.faceSeed){
+    dbgWarn('🧑 '+nFaceActive+' foto di riferimento attive ma '+model+' non accetta la storia iniziale → foto NON inviate');
+    addMsg('⚠️ Riconoscimento persone non disponibile con questo modello: usa Gemini 4 Live','sys');
+  }
+  if(!sessionHandle && !faceSeedDisabled && caps.faceSeed){
     let seed=null;
     try{ seed=buildFaceSeedMsg(); }catch(e){ seed=null; dbg('⚠️ buildFaceSeedMsg: '+e.message); }
     if(seed){
@@ -2401,11 +2368,9 @@ function sendSetup(){
 }
 
 // Aggiornamento mid-session di system prompt / personaggio / conoscenza.
-// La doc supporta clientContent con role:'system' per update incrementali,
-// ma in pratica i modelli native-audio lo onorano in modo incoerente.
-// Strategia: tentiamo prima clientContent; se l'utente nota incoerenze
-// (raramente), può sempre disconnettere e riconnettere — il sessionHandle
-// preserva il contesto.
+// Gemini Live 1 e 4 Live: messaggio ufficiale contextUpdate (sostituisce le istruzioni).
+// Gemini 3.8 Live: testo [CONFIG UPDATE] via realtimeInput.text (non sempre rispettato:
+// dopo un cambio importante meglio disconnettere e riconnettere).
 function sendSess(){
   if(!ws || ws.readyState!==WebSocket.OPEN || !setupReady){
     dbg('⚠️ sendSess: ws non pronto, skip');
@@ -2413,35 +2378,20 @@ function sendSess(){
   }
   const instructions = buildSystemPrompt();
   const updateText = '[CONFIG UPDATE] Da ora in poi, segui SOLO queste istruzioni di sistema aggiornate (sostituiscono completamente le precedenti):\n\n' + instructions + '\n\n[END CONFIG UPDATE] — Non commentare questo messaggio, applica solo le nuove istruzioni alla prossima interazione.';
-  // Su Gemini 3.1 Flash Live, send_client_content NON è supportato mid-session
-  // (doc: ai.google.dev/gemini-api/docs/live-api/capabilities — tabella confronto modelli).
-  // Va usato realtimeInput.text invece. Su Gemini 2.5 native-audio resta clientContent.
-  const model = document.getElementById('selModel').value;
-  const isLive31 = MODELS_LIVE_31.includes(model);
+  const model = sessionModel || currentModel(); // modello della sessione aperta
+  const caps = modelCaps(model);
   try{
     let upd;
-    if(isLive31){
-      upd = { realtimeInput: { text: updateText } };
-    } else if(MODELS_LIVE_38.includes(model)){
-      // 3.8: stesso metodo del 3.1 (realtimeInput.text, documentato per il 3.8).
-      // NON usiamo clientContent con turnComplete:false: sul 3.8 il server
-      // attenderebbe altri messaggi prima di rispondere (doc migrazione 3.8).
-      upd = { realtimeInput: { text: updateText } };
+    if(caps.ctxUpdate){
+      // Gemini Live 1 / 4 Live: aggiornamento ufficiale delle istruzioni di sistema
+      // senza riconnettere (doc session management: messaggio contextUpdate).
+      upd = { contextUpdate: { systemInstruction: { parts: [{ text: instructions }] } } };
     } else {
-      // Comportamento INVARIATO per Gemini 2.5 native-audio e 2.0:
-      // clientContent con role 'user' come messaggio di aggiornamento istruzioni.
-      upd = {
-        clientContent: {
-          turns: [{
-            role: 'user',
-            parts: [{text: updateText}]
-          }],
-          turnComplete: false
-        }
-      };
+      // 3.8 Live: realtimeInput.text con le istruzioni aggiornate (metodo precedente).
+      upd = { realtimeInput: { text: updateText } };
     }
     ws.send(JSON.stringify(upd));
-    dbg('🔄 sendSess: aggiornamento system prompt inviato ('+((isLive31||MODELS_LIVE_38.includes(model))?'realtimeInput.text':'clientContent')+')');
+    dbg('🔄 sendSess: aggiornamento system prompt inviato ('+(caps.ctxUpdate?'contextUpdate':'realtimeInput.text')+')');
   }catch(e){
     dbg('❌ sendSess: '+e.message);
   }
@@ -3679,7 +3629,7 @@ function doSnap(withNudge, onSent){
 // VISIONE — GESTIONE TOOL CALL (function calling)
 // ═══════════════════════════════════════════════════════════════
 // Il modello chiama "guarda_davanti" quando capisce che deve osservare l'ambiente.
-// Su Gemini 3.1 resta bloccato finché non riceve la toolResponse: la inviamo solo
+// Con behavior BLOCKING il modello resta bloccato finché non riceve la toolResponse: la inviamo solo
 // DOPO che l'immagine è partita (via onSent di doSnap), o subito se la cam è spenta.
 function handleVisionToolCall(toolCall){
   try{
@@ -4654,7 +4604,7 @@ function addTok(u){
   // token contati direttamente in onMsg per Gemini
 }
 function renderCost(){
-  const P=PRICES[document.getElementById('selModel').value]||PRICES['gemini-3.1-flash-live-preview'];
+  const P=PRICES[document.getElementById('selModel').value]||PRICES[DEFAULT_MODEL];
   // Output mostrato = totale confermato (tok.ao) + stima del turno in corso (aoEstimateTurn).
   // Quando arriva usageMetadata, aoEstimateTurn viene azzerato (vedi onMsg).
   const aoDisplay = tok.ao + (tok.aoEstimateTurn||0);
