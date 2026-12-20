@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Catalogo voci — Robot Teotronica</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  :root{--bg:#070d18;--card:#101d2e;--surf:#0c1525;--bord:#162538;--acc:#4f8aff;--red:#ff3d3d;--yel:#ffb800;--text:#dff0ff;--muted:#5a7a9a;
+        --mono:ui-monospace,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
+  html{font-size:112%}
+  body{font-family:var(--sans);background:var(--bg);color:var(--text);padding:12px 12px 60px;display:flex;flex-direction:column;align-items:center;gap:10px}
+  .card{background:var(--card);border:1px solid var(--bord);border-radius:14px;padding:14px;width:100%;max-width:760px}
+  h1{font-size:1.05rem;letter-spacing:1px}
+  .hd{font-family:var(--mono);font-size:.62rem;color:var(--muted);text-transform:uppercase;letter-spacing:2px;margin-bottom:10px}
+  .sub{font-size:.72rem;color:var(--muted);line-height:1.5;margin-top:6px}
+  label{font-size:.62rem;color:var(--muted);font-family:var(--mono);text-transform:uppercase;letter-spacing:1px;display:block;margin-bottom:4px}
+  input[type=password],input[type=text]{width:100%;background:var(--surf);border:1px solid var(--bord);border-radius:8px;color:var(--text);font-size:.85rem;padding:9px 11px;outline:none}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+  button{background:var(--surf);border:1px solid var(--bord);border-radius:9px;color:var(--text);font-size:.8rem;font-weight:700;padding:9px 13px;cursor:pointer}
+  button.main{background:linear-gradient(135deg,var(--acc),#2563eb);border:none;color:#fff;font-size:.95rem;padding:13px 18px;letter-spacing:1px}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .chk{display:flex;align-items:center;gap:6px;font-size:.75rem;color:var(--text)}
+  #status{font-family:var(--mono);font-size:.7rem;color:var(--muted);margin-top:10px;min-height:1em;white-space:pre-wrap}
+  #status.err{color:var(--red)}
+  .robot h2{font-size:.95rem;margin-bottom:2px}
+  .robot .want{font-size:.68rem;color:var(--muted);margin-bottom:10px}
+  .voice{border:1px solid var(--bord);background:var(--surf);border-radius:10px;padding:10px;margin-top:7px}
+  .voice .top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+  .voice .name{font-weight:800;font-size:.86rem}
+  .voice .id{font-family:var(--mono);font-size:.62rem;color:var(--muted);word-break:break-all;margin-top:2px}
+  .voice .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+  .tag{font-family:var(--mono);font-size:.58rem;padding:2px 7px;border-radius:10px;border:1px solid var(--bord);color:var(--muted)}
+  .tag.it{border-color:var(--acc);color:var(--acc)}
+  .voice .desc{font-size:.72rem;line-height:1.45;margin-top:6px;color:#b9cfe4}
+  .voice .why{font-size:.62rem;color:var(--yel);font-family:var(--mono);margin-top:5px}
+  .voice .btns{display:flex;gap:6px;flex-shrink:0}
+  .voice .btns button{padding:7px 10px;font-size:.72rem}
+  .score{font-family:var(--mono);font-size:.62rem;color:var(--acc)}
+  .empty{font-size:.72rem;color:var(--muted);padding:8px 0}
+  #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--card);border:1px solid var(--bord);border-radius:20px;padding:8px 16px;font-size:.75rem;opacity:0;transition:opacity .3s;pointer-events:none}
+  #toast.s{opacity:1}
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>🎙 Catalogo voci Gemini — scelta per i robot</h1>
+  <div class="sub">
+    Scarica il catalogo voci ufficiale con la tua chiave, le filtra e propone 5 voci per ogni robot.
+    Con <b>▶ Ascolta</b> senti una frase di prova nel personaggio (un ascolto costa una frazione di centesimo).
+    La chiave resta su questo dispositivo e viene inviata solo a Google.
+  </div>
+</div>
+
+<div class="card">
+  <div class="hd">🔑 Chiave API Google</div>
+  <label for="keyIn">Chiave (se apri questa pagina dallo stesso sito dell'app, è già compilata)</label>
+  <input type="password" id="keyIn" placeholder="AIza..." autocomplete="off" spellcheck="false">
+  <div class="row">
+    <label class="chk" style="margin:0;text-transform:none;letter-spacing:0;font-family:var(--sans);font-size:.75rem;color:var(--text)">
+      <input type="checkbox" id="chkIt" checked> Preferisci voci italiane
+    </label>
+  </div>
+  <div class="row">
+    <button class="main" id="btnLoad" onclick="loadCatalog()">🔎 CERCA LE VOCI</button>
+  </div>
+  <div id="status"></div>
+</div>
+
+<div id="results" style="width:100%;max-width:760px;display:flex;flex-direction:column;gap:10px"></div>
+
+<div id="toast"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+// CONFIGURAZIONE
+// ═══════════════════════════════════════════════════════════════
+const API = 'https://generativelanguage.googleapis.com/v1beta';
+const LS_KEY = 'robot_key_gemini';          // stessa chiave usata dall'app Robot AI
+const TTS_MODEL = 'gemini-3.8-flash-tts';   // modello usato solo per l'ascolto di prova
+const MAX_PAGES = 6;                         // 6 pagine × 1000 voci: copre tutto il catalogo
+
+// Profilo di ogni robot: parole chiave cercate in nome, descrizione, persona, contesti
+// (inglese e italiano), genere e tono preferiti. Peso positivo = premia, negativo = scarta.
+const ROBOTS = [
+  {
+    id:'robidone', name:'🗑 Robidone', want:'adolescente, allegro, birichino, giocoso',
+    sample:'Ciao ragazzi! Sono Robidone, il robot fatto con un bidone della spazzatura. Pronti a imparare la raccolta differenziata?',
+    gender:{male:1, neutral:2, female:0}, pitch:{high:4, medium:2, low:-4},
+    words:{
+      'teen':6,'teenage':6,'adolescent':6,'youthful':5,'young':4,'youth':4,'boy':3,'kid':3,'child':2,'childlike':3,
+      'playful':4,'cheeky':4,'mischievous':5,'cheerful':3,'energetic':3,'upbeat':3,'bubbly':3,'lively':3,'excited':2,'cartoon':3,'animated':3,'fun':2,'friendly':1,
+      'ragazzo':5,'ragazzino':6,'adolescente':6,'giovane':4,'giocoso':4,'allegro':3,'vivace':3,'birichino':5,
+      'old':-5,'elderly':-6,'mature':-4,'senior':-5,'deep':-3,'gravelly':-3,'authoritative':-3,'serious':-2,'corporate':-2,'seductive':-6,'sultry':-6,'news':-2
+    }
+  },
+  {
+    id:'robotanika', name:'🛢 RoboTanika', want:'né maschile né femminile, ironica, brillante, da presentatore',
+    sample:'Soccia ragazzi, che pubblico! Io sono RoboTanika, fatta di taniche riciclate, e stasera vi intervisto io.',
+    gender:{neutral:8, male:0, female:0}, pitch:{medium:3, low:1, high:0},
+    words:{
+      'androgynous':8,'gender-neutral':8,'genderless':8,'neutral':3,'nonbinary':8,'non-binary':8,'ambiguous':5,
+      'witty':5,'sarcastic':4,'ironic':4,'playful':3,'quirky':4,'cheeky':3,'charismatic':3,'host':4,'presenter':4,'emcee':4,'entertainer':4,'showman':3,'confident':2,'expressive':2,'robotic':4,'synthetic':3,'futuristic':3,'ai':1,
+      'androgino':8,'neutro':4,'ironico':4,'ironica':4,'brillante':3,'presentatore':4,'conduttore':4,'spiritoso':4,
+      'child':-4,'kid':-4,'elderly':-4,'seductive':-6,'sultry':-6,'whisper':-4,'breathy':-3,'soothing':-2,'meditation':-4,'calm':-1
+    }
+  },
+  {
+    id:'teotronico', name:'🎹 Teotronico', want:'maschile, sicuro di sé, teatrale, elegante, un filo arrogante',
+    sample:'Buonasera. Sono Teotronico, il pianista con cinquantatré dita. Voi umani sbagliate le note; io, ovviamente, mai.',
+    gender:{male:6, neutral:1, female:-6}, pitch:{medium:3, low:3, high:-3},
+    words:{
+      'confident':5,'theatrical':6,'dramatic':4,'charismatic':4,'sophisticated':4,'elegant':4,'refined':4,'suave':4,'smooth':3,'polished':3,'arrogant':5,'smug':5,'pompous':5,'witty':3,'showman':4,'performer':4,'announcer':3,'narrator':2,'baritone':3,'rich':2,'warm':1,'classic':2,
+      'teatrale':6,'elegante':4,'sicuro':4,'raffinato':4,'presuntuoso':5,'carismatico':4,
+      'child':-6,'kid':-6,'teen':-5,'youthful':-3,'shy':-4,'timid':-4,'whisper':-3,'breathy':-3,'seductive':-4,'sultry':-4,'gravelly':-1
+    }
+  }
+];
+
+// ═══════════════════════════════════════════════════════════════
+// UTILITÀ
+// ═══════════════════════════════════════════════════════════════
+function $(id){ return document.getElementById(id); }
+let _tt=null;
+function toast(m){ const e=$('toast'); e.textContent=m; e.classList.add('s'); clearTimeout(_tt); _tt=setTimeout(()=>e.classList.remove('s'),2500); }
+function setStatus(m, err){ const s=$('status'); s.textContent=m; s.className=err?'err':''; }
+function esc(s){ return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function getKey(){ return ($('keyIn').value||'').replace(/[\x00-\x1F\x7F\u200B-\u200D\uFEFF]/g,'').trim(); }
+
+// La documentazione elenca i campi in snake_case e alcuni metadati dentro "prompted":
+// questa funzione li raccoglie tutti, in qualunque forma arrivino (snake o camelCase).
+function pick(o, ...names){
+  for(const n of names){
+    if(o && o[n]!==undefined && o[n]!==null && o[n]!=='') return o[n];
+  }
+  return undefined;
+}
+function normVoice(v){
+  const subs=[v, v.prompted, v.prebuilt, v.metadata, v.info].filter(Boolean);
+  const get=(...n)=>{ for(const s of subs){ const x=pick(s,...n); if(x!==undefined) return x; } return undefined; };
+  const asText=x=>Array.isArray(x)?x.join(', '):(x==null?'':String(x));
+  return {
+    id: get('id','name','voice_name','voiceName') || '',
+    name: asText(get('display_name','displayName')) || asText(get('id')),
+    type: asText(get('type')),
+    lang: asText(get('language_code','languageCode')),
+    region: asText(get('region_code','regionCode')),
+    accent: asText(get('accent')),
+    gender: asText(get('gender')).toLowerCase(),
+    pitch: asText(get('pitch')).toLowerCase(),
+    persona: asText(get('persona')),
+    context: asText(get('context','contexts')),
+    desc: asText(get('description')),
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PUNTEGGIO
+// ═══════════════════════════════════════════════════════════════
+function scoreVoice(v, robot, preferIt){
+  const hay=(' '+[v.name,v.desc,v.persona,v.context,v.accent].join(' ').toLowerCase()+' ').replace(/[^a-zà-ú0-9\- ]/g,' ');
+  let score=0; const why=[];
+  for(const [w,pts] of Object.entries(robot.words)){
+    const re=new RegExp('(^|[^a-zà-ú])'+w.replace(/[-]/g,'\\-')+'([^a-zà-ú]|$)');
+    if(re.test(hay)){ score+=pts; if(pts>0) why.push(w); }
+  }
+  for(const [g,pts] of Object.entries(robot.gender)){ if(v.gender && v.gender.startsWith(g)) { score+=pts; if(pts>2) why.push(g); } }
+  for(const [p,pts] of Object.entries(robot.pitch)){ if(v.pitch===p){ score+=pts; } }
+  const isIt=/^it/i.test(v.lang) || /ital/i.test(v.accent);
+  if(preferIt){ score += isIt ? 6 : -2; }
+  return {score, why, isIt};
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CATALOGO (GET /v1beta/voices, con paginazione)
+// ═══════════════════════════════════════════════════════════════
+let catalog=[];
+async function fetchPage(key, token){
+  const p=new URLSearchParams({page_size:'1000', type:'prebuilt'});
+  if(token) p.set('page_token', token);
+  const r=await fetch(API+'/voices?'+p.toString(), {headers:{'x-goog-api-key':key}});
+  const txt=await r.text();
+  let j=null; try{ j=JSON.parse(txt); }catch{}
+  if(!r.ok){
+    const msg=j?.error?.message || txt.slice(0,200) || ('HTTP '+r.status);
+    throw new Error('Google ha risposto '+r.status+': '+msg);
+  }
+  return j||{};
+}
+async function loadCatalog(){
+  const key=getKey();
+  if(key.length<20){ setStatus('❌ Inserisci prima la chiave API.', true); return; }
+  try{ localStorage.setItem(LS_KEY, key); }catch{}
+  $('btnLoad').disabled=true; $('results').innerHTML='';
+  catalog=[];
+  try{
+    let token='', page=0;
+    do{
+      page++;
+      setStatus('⏳ Scarico il catalogo (pagina '+page+')...');
+      const j=await fetchPage(key, token);
+      const list=j.voices||[];
+      list.forEach(v=>catalog.push(normVoice(v)));
+      token=j.next_page_token||j.nextPageToken||'';
+    }while(token && page<MAX_PAGES);
+    const nIt=catalog.filter(v=>/^it/i.test(v.lang)).length;
+    if(!catalog.length){ setStatus('⚠️ Il catalogo è vuoto per questa chiave. Prova ad aprire la pagina Generate Speech di AI Studio con lo stesso account.', true); return; }
+    setStatus('✅ '+catalog.length+' voci nel catalogo · '+nIt+' indicate come italiane.');
+    render();
+  }catch(e){
+    setStatus('❌ '+e.message+(/fetch/i.test(e.message)?'\n(Controlla la connessione internet.)':''), true);
+  }finally{
+    $('btnLoad').disabled=false;
+  }
+}
+
+function render(){
+  const preferIt=$('chkIt').checked;
+  const box=$('results'); box.innerHTML='';
+  ROBOTS.forEach(robot=>{
+    const ranked=catalog.map(v=>({v, ...scoreVoice(v, robot, preferIt)}))
+                        .filter(x=>x.score>0)
+                        .sort((a,b)=>b.score-a.score)
+                        .slice(0,5);
+    const card=document.createElement('div'); card.className='card robot';
+    card.innerHTML='<h2>'+robot.name+'</h2><div class="want">Cerco: '+esc(robot.want)+'</div>';
+    if(!ranked.length){
+      card.innerHTML+='<div class="empty">Nessuna voce adatta trovata nel catalogo. Si passa ai filtri audio nell\'app.</div>';
+    }
+    ranked.forEach(({v,score,why,isIt})=>{
+      const el=document.createElement('div'); el.className='voice';
+      const tags=[v.lang&&('🌐 '+v.lang+(v.region?'-'+v.region:'')), v.gender&&('⚧ '+v.gender), v.pitch&&('🎚 '+v.pitch), v.accent&&('🗣 '+v.accent)].filter(Boolean);
+      el.innerHTML=
+        '<div class="top"><div style="min-width:0"><div class="name">'+esc(v.name)+'</div><div class="id">ID: '+esc(v.id)+'</div></div>'
+        +'<div class="btns"><button class="play">▶ Ascolta</button><button class="copy">📋 ID</button></div></div>'
+        +'<div class="tags">'+tags.map(t=>'<span class="tag'+(isIt&&t.startsWith('🌐')?' it':'')+'">'+esc(t)+'</span>').join('')+'</div>'
+        +(v.desc||v.persona?'<div class="desc">'+esc([v.persona,v.desc].filter(Boolean).join(' — '))+'</div>':'')
+        +'<div class="why">punteggio '+score+(why.length?' · '+esc(why.join(', ')):'')+'</div>';
+      el.querySelector('.play').addEventListener('click', e=>playSample(v, robot.sample, e.currentTarget));
+      el.querySelector('.copy').addEventListener('click', ()=>copyId(v.id));
+      card.appendChild(el);
+    });
+    box.appendChild(card);
+  });
+}
+$('chkIt').addEventListener('change', ()=>{ if(catalog.length) render(); });
+
+async function copyId(id){
+  try{ await navigator.clipboard.writeText(id); toast('📋 Copiato: '+id); }
+  catch{ prompt('Copia l\'ID della voce:', id); }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// ASCOLTO DI PROVA (TTS: una frase nel personaggio)
+// ═══════════════════════════════════════════════════════════════
+let audioCtx=null, currentSrc=null;
+const sampleCache=new Map();
+function b64ToBytes(b64){
+  if(typeof Uint8Array.fromBase64==='function') return Uint8Array.fromBase64(b64);
+  const bin=atob(b64); const out=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
+  return out;
+}
+async function playSample(v, text, btn){
+  const key=getKey(); if(!key){ toast('❌ Manca la chiave'); return; }
+  try{
+    if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    if(audioCtx.state==='suspended') await audioCtx.resume();
+    if(currentSrc){ try{currentSrc.stop();}catch{} currentSrc=null; }
+    const cacheKey=v.id+'|'+text;
+    let pcm=sampleCache.get(cacheKey), rate=24000;
+    if(!pcm){
+      btn.disabled=true; btn.textContent='⏳';
+      const body={
+        contents:[{role:'user', parts:[{text}]}],
+        generationConfig:{responseModalities:['AUDIO'], speechConfig:{voiceConfig:{voice:v.id}}}
+      };
+      const r=await fetch(API+'/models/'+TTS_MODEL+':generateContent', {
+        method:'POST', headers:{'x-goog-api-key':key,'Content-Type':'application/json'}, body:JSON.stringify(body)
+      });
+      const j=await r.json().catch(()=>null);
+      if(!r.ok) throw new Error(j?.error?.message||('HTTP '+r.status));
+      const part=(j?.candidates?.[0]?.content?.parts||[]).find(p=>p.inlineData||p.inline_data);
+      const inl=part?.inlineData||part?.inline_data;
+      if(!inl?.data) throw new Error('nessun audio nella risposta');
+      const m=/rate=(\d+)/.exec(inl.mimeType||inl.mime_type||''); if(m) rate=parseInt(m[1]);
+      const bytes=b64ToBytes(inl.data);
+      const i16=new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength/2));
+      pcm={data:i16, rate};
+      sampleCache.set(cacheKey, pcm);
+    }
+    const f=new Float32Array(pcm.data.length);
+    for(let i=0;i<f.length;i++) f[i]=pcm.data[i]/32768;
+    const buf=audioCtx.createBuffer(1, f.length, pcm.rate); buf.copyToChannel(f,0);
+    const src=audioCtx.createBufferSource(); src.buffer=buf; src.connect(audioCtx.destination); src.start();
+    currentSrc=src;
+  }catch(e){
+    toast('❌ Ascolto: '+e.message);
+  }finally{
+    btn.disabled=false; btn.textContent='▶ Ascolta';
+  }
+}
+
+// Chiave: precompilata se la pagina è sullo stesso sito dell'app (stesso localStorage)
+try{ const k=localStorage.getItem(LS_KEY)||sessionStorage.getItem(LS_KEY); if(k) $('keyIn').value=k; }catch{}
+</script>
+</body>
+</html>
