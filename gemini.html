@@ -463,6 +463,11 @@
         </optgroup>
       </select>
     </div>
+    <div class="r2">
+      <div><label>🎚 Tono voce</label><select id="edTono"><option value="-6">-6 semitoni</option><option value="-5.5">-5.5 semitoni</option><option value="-5">-5 semitoni</option><option value="-4.5">-4.5 semitoni</option><option value="-4">-4 semitoni</option><option value="-3.5">-3.5 semitoni</option><option value="-3">-3 semitoni</option><option value="-2.5">-2.5 semitoni</option><option value="-2">-2 semitoni</option><option value="-1.5">-1.5 semitoni</option><option value="-1">-1 semitoni</option><option value="-0.5">-0.5 semitoni</option><option value="0" selected>0 — tono originale</option><option value="0.5">+0.5 semitoni</option><option value="1">+1 semitoni</option><option value="1.5">+1.5 semitoni</option><option value="2">+2 semitoni</option><option value="2.5">+2.5 semitoni</option><option value="3">+3 semitoni</option><option value="3.5">+3.5 semitoni</option><option value="4">+4 semitoni</option><option value="4.5">+4.5 semitoni</option><option value="5">+5 semitoni</option><option value="5.5">+5.5 semitoni</option><option value="6">+6 semitoni</option></select></div>
+      <div><label>⏱ Grana effetto</label><select id="edGrana"><option value="30">30 ms</option><option value="35">35 ms</option><option value="40">40 ms</option><option value="45">45 ms</option><option value="50" selected>50 ms</option><option value="55">55 ms</option><option value="60">60 ms</option><option value="65">65 ms</option><option value="70">70 ms</option><option value="75">75 ms</option><option value="80">80 ms</option><option value="85">85 ms</option><option value="90">90 ms</option><option value="95">95 ms</option><option value="100">100 ms</option><option value="105">105 ms</option><option value="110">110 ms</option><option value="115">115 ms</option><option value="120">120 ms</option></select></div>
+    </div>
+    <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);margin-top:-4px">Tono + più giovane · − più profondo · la velocità non cambia. Valori scelti nel Laboratorio voci. Nel file: riga EFFETTO=tono:+1 grana:50 sotto VOCE=</div>
     <div class="ed-row">
       <button class="bsave" onclick="saveChar()">💾 Salva</button>
       <button class="bdel" id="btnCharDel" style="display:none" onclick="delChar()">🗑</button>
@@ -474,6 +479,10 @@
   <div class="upl" onclick="document.getElementById('fCharLoad').click()" style="margin-top:8px">
     <input type="file" id="fCharLoad" accept=".txt" onchange="importChar(this)">
     📂 Carica file .txt come nuovo personaggio
+  </div>
+  <div class="trow" style="margin-top:6px">
+    <div><div class="tlbl">🎚 Effetto tono voce</div><div class="tsub">Applica tono e grana del personaggio · spegnilo per sentire la voce originale Gemini</div></div>
+    <label class="tsw"><input type="checkbox" id="chkVoiceFx" checked onchange="updateVoiceFxToggle(this)"><span class="ts"></span></label>
   </div>
   <div class="r2" style="margin-top:10px">
     <div class="f"><label>Voce Robot</label>
@@ -825,7 +834,60 @@ class PCM16Processor extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor('pcm16-processor', PCM16Processor);
+// try/catch: se il modulo viene ricaricato sullo stesso AudioContext (riconnessione)
+// la registrazione esiste già e non deve bloccare il caricamento.
+try{ registerProcessor('pcm16-processor', PCM16Processor); }catch(e){}
+
+// ═══ CAMBIO TONO VOCE (21/12/2026) ═══
+// Pitch shifter a linee di ritardo con 2 letture incrociate (finestre sin² che sommano
+// a 1): cambia il tono senza cambiare la velocità. Pochi calcoli per campione;
+// latenza media = grana/2. Con 0 semitoni passa l'audio diretto, senza latenza.
+// Stesso motore del Laboratorio voci, dove sono stati scelti i valori dei personaggi.
+class RobotPitchProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors(){
+    return [
+      {name:'semitones', defaultValue:0,  minValue:-12, maxValue:12,  automationRate:'k-rate'},
+      {name:'windowMs',  defaultValue:50, minValue:20,  maxValue:150, automationRate:'k-rate'}
+    ];
+  }
+  constructor(){
+    super();
+    this.size = 1<<15; this.mask = this.size-1;
+    this.buf = new Float32Array(this.size);
+    this.w = 0; this.phase = 0;
+  }
+  read(pos){
+    const i0 = Math.floor(pos), f = pos - i0;
+    const a = this.buf[i0 & this.mask], b = this.buf[(i0+1) & this.mask];
+    return a + (b-a)*f;
+  }
+  process(inputs, outputs, params){
+    const out = outputs[0] && outputs[0][0];
+    if(!out) return true;
+    const inp = inputs[0] && inputs[0][0];
+    const st = params.semitones[0];
+    const n = out.length;
+    if(Math.abs(st) < 0.01){
+      for(let i=0;i<n;i++){ const x = inp ? inp[i] : 0; this.buf[this.w]=x; this.w=(this.w+1)&this.mask; out[i]=x; }
+    } else {
+      const W = Math.max(64, params.windowMs[0]*sampleRate/1000);
+      const step = (1-Math.pow(2, st/12))/W;
+      let p = this.phase, w = this.w;
+      for(let i=0;i<n;i++){
+        this.buf[w] = inp ? inp[i] : 0;
+        p += step; p -= Math.floor(p);
+        let p2 = p + 0.5; if(p2 >= 1) p2 -= 1;
+        const g1 = Math.sin(Math.PI*p), g2 = Math.sin(Math.PI*p2);
+        out[i] = this.read(w - p*W)*g1*g1 + this.read(w - p2*W)*g2*g2;
+        w = (w+1) & this.mask;
+      }
+      this.phase = p; this.w = w;
+    }
+    for(let c=1;c<outputs[0].length;c++) outputs[0][c].set(out);
+    return true;
+  }
+}
+try{ registerProcessor('robot-pitch', RobotPitchProcessor); }catch(e){}
 `;
 // ═══════════════════════════════════════════════════════════════
 // CONSTANTS
@@ -1356,6 +1418,8 @@ function init(){
   const pSP=document.getElementById('pSnapPhrases');
   if(pSP){ pSP.style.display = (VIDEO_CAPTURE_MODE==='keyword') ? 'block' : 'none'; }
   // Ripristina interruttore elaborazione audio di sistema
+  const chkVfx=document.getElementById('chkVoiceFx');
+  if(chkVfx){ chkVfx.checked = voiceFxOn; }
   const chkDsp=document.getElementById('chkSysDsp');
   if(chkDsp){ chkDsp.checked = sysAudioDSP; }
   // Ripristina slider frame rate video da localStorage
@@ -2126,6 +2190,7 @@ async function conn(){
       health('err','Worklet error');
     };
     if(analyser)analyser.connect(workletNode);
+    ensureVoiceFxNode();
     dot('dMic','on');
     dbgAudio('🔧 Worklet PCM16 attivo · AudioContext state:'+audioCtx.state+' SR:'+audioCtx.sampleRate+'Hz (worklet downsample → 16000Hz)');
     // Watchdog: dopo 5 secondi controlla che onChunk venga effettivamente chiamato
@@ -2618,13 +2683,55 @@ function onChunk(e){
 // robot, calcolato a ogni turnComplete. Il mic si riapre dopo quell'istante +
 // latenza d'uscita del dispositivo + coda d'eco della sala.
 let lastSpeechEndAt = 0;
+// ═══ EFFETTO TONO VOCE ═══
+// Ogni personaggio ha tono (semitoni) e grana (ms), letti dalla riga EFFETTO= del file.
+// Il nodo sta tra la riproduzione e le casse: il microfono e Gemini non ne sono toccati.
+const LS_VOICE_FX='gemini_voice_fx_on';
+const VOICE_FX_DEFAULT_GRANA=50;
+let voiceFxOn=(()=>{ try{ return localStorage.getItem(LS_VOICE_FX)!=='0'; }catch{ return true; } })();
+let activeTono=0, activeGrana=VOICE_FX_DEFAULT_GRANA;
+let voiceFxNode=null, voiceFxCtx=null;
+function voiceFxActive(){ return voiceFxOn && Math.abs(activeTono)>=0.01; }
+function voiceFxLatencyMs(){ return (voiceFxNode && voiceFxActive()) ? activeGrana/2 : 0; }
+function applyVoiceFx(){
+  if(!voiceFxNode || !voiceFxCtx) return;
+  try{
+    const t=voiceFxCtx.currentTime;
+    voiceFxNode.parameters.get('semitones').setValueAtTime(voiceFxActive()?activeTono:0, t);
+    voiceFxNode.parameters.get('windowMs').setValueAtTime(activeGrana, t);
+  }catch(e){ dbg('⚠️ applyVoiceFx: '+e.message); }
+}
+// Crea (una volta per AudioContext) il nodo del cambio tono. Se qualcosa va storto
+// l'audio va diretto alle casse come prima: il robot parla comunque, senza effetto.
+function ensureVoiceFxNode(){
+  if(voiceFxNode && voiceFxCtx===audioCtx){ applyVoiceFx(); return; }
+  try{
+    voiceFxNode=new AudioWorkletNode(audioCtx,'robot-pitch',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1,channelCountMode:'explicit'});
+    voiceFxNode.connect(audioCtx.destination);
+    voiceFxNode.onprocessorerror=()=>{ dbgErr('🚨 Effetto tono in errore → voce senza effetto'); voiceFxNode=null; voiceFxCtx=null; };
+    voiceFxCtx=audioCtx;
+    applyVoiceFx();
+    dbgAudio('🎚 Effetto tono pronto · '+(voiceFxActive()?((activeTono>0?'+':'')+activeTono+' semitoni, grana '+activeGrana+' ms'):'nessun cambio di tono'));
+  }catch(e){
+    voiceFxNode=null; voiceFxCtx=null;
+    dbgWarn('⚠️ Effetto tono non disponibile ('+e.message+') → voce originale');
+  }
+}
+function voiceFxLabel(tono){ return Math.abs(tono)<0.01 ? 'tono originale' : ((tono>0?'+':'')+tono+' st'); }
+function updateVoiceFxToggle(cb){
+  voiceFxOn=!!cb.checked;
+  try{ localStorage.setItem(LS_VOICE_FX, voiceFxOn?'1':'0'); }catch{}
+  applyVoiceFx();
+  dbg('🎚 Effetto tono voce: '+(voiceFxOn?'ON':'OFF (voce originale)'));
+}
 function scheduleMicRelease(){
   if(turnEndTimer) clearTimeout(turnEndTimer);
   // outputLatency esiste su Chrome/Android (alta con casse Bluetooth), su iOS vale 0.
   const outLatMs = audioCtx && audioCtx.outputLatency ? audioCtx.outputLatency*1000 : 0;
   const remainMs = audioCtx && lastSpeechEndAt ? Math.max(0,(lastSpeechEndAt - audioCtx.currentTime)*1000) : 0;
-  const releaseMs = Math.round(remainMs + outLatMs + ECHO_TAIL_MS);
-  dbg('🎙 Mic riaperto tra '+releaseMs+'ms (parlato residuo '+Math.round(remainMs)+'ms + latenza uscita '+Math.round(outLatMs)+'ms + coda eco '+ECHO_TAIL_MS+'ms)');
+  const fxMs = voiceFxLatencyMs();
+  const releaseMs = Math.round(remainMs + outLatMs + fxMs + ECHO_TAIL_MS);
+  dbg('🎙 Mic riaperto tra '+releaseMs+'ms (parlato residuo '+Math.round(remainMs)+'ms + latenza uscita '+Math.round(outLatMs)+'ms'+(fxMs?' + effetto tono '+Math.round(fxMs)+'ms':'')+' + coda eco '+ECHO_TAIL_MS+'ms)');
   turnEndTimer=setTimeout(()=>{
     turnEndTimer=null;
     setRobotSpeaking(false);
@@ -3066,6 +3173,7 @@ function disc(clearHandle=false){
     }
     if(vuCtx&&vuCtx.state!=='closed'){try{vuCtx.close();}catch{}}
     vuCtx=null; vuAnalyser=null;
+    voiceFxNode=null; voiceFxCtx=null;
     dbg('🔇 Disconnessione volontaria — mic e AudioContext rilasciati');
     // Riarma il flag dopo 3s: il prossimo CONNETTI ricrea tutto da zero
     setTimeout(()=>{intentionalMicStop=false;}, 3000);
@@ -3227,7 +3335,7 @@ async function drain(){
       buf.copyToChannel(f, 0);
       src=audioCtx.createBufferSource();
       src.buffer=buf;
-      src.connect(audioCtx.destination);
+      src.connect((voiceFxNode && voiceFxCtx===audioCtx) ? voiceFxNode : audioCtx.destination);
 
       // Scheduling: inizia esattamente quando finisce il buffer precedente.
       // Se nextPlayTime è nel passato (riparto da zero: inizio turno, post-interrupt,
@@ -3934,12 +4042,38 @@ function onCharChg(){
     if(char.voice)document.getElementById('selVoice').value=char.voice;
     try{localStorage.setItem(LS_LAST,name);}catch(e){}
     activePrompt=char.prompt; activeVoice=char.voice||document.getElementById('selVoice').value;
-    document.getElementById('charInfo').textContent='🎭 '+name+'  ·  🔊 '+activeVoice;
+    activeTono=charTono(char); activeGrana=charGrana(char);
+    document.getElementById('charInfo').textContent='🎭 '+name+'  ·  🔊 '+activeVoice+'  ·  🎚 '+voiceFxLabel(activeTono);
   }else{
     prev.style.display='none'; activePrompt='Sei un assistente vocale. Rispondi sempre in italiano.';
     activeVoice=document.getElementById('selVoice').value;
+    activeTono=0; activeGrana=VOICE_FX_DEFAULT_GRANA;
     document.getElementById('charInfo').textContent='— nessun personaggio —';
   }
+  applyVoiceFx();
+}
+// Personaggi salvati prima del 21/12/2026 non hanno tono/grana: valgono 0 e 50 ms.
+function charTono(c){ const v=parseFloat(c&&c.tono); return isFinite(v)?Math.max(-12,Math.min(12,v)):0; }
+function charGrana(c){ const v=parseFloat(c&&c.grana); return isFinite(v)?Math.max(20,Math.min(150,v)):VOICE_FX_DEFAULT_GRANA; }
+// Legge "EFFETTO=tono:+1 grana:50" (accetta anche la riga completa del Laboratorio voci:
+// gli altri effetti vengono ignorati, l'app usa solo tono e grana).
+function parseEffettoLine(line){
+  const out={tono:0, grana:VOICE_FX_DEFAULT_GRANA};
+  String(line||'').replace(/^\s*EFFETTO\s*=\s*/i,'').split(/[\s,;]+/).forEach(tok=>{
+    const m=/^(tono|grana)[:=]([+-]?\d+(?:\.\d+)?)$/i.exec(tok.trim());
+    if(m) out[m[1].toLowerCase()]=parseFloat(m[2]);
+  });
+  return {tono:charTono(out), grana:charGrana(out)};
+}
+function formatEffettoLine(tono, grana){
+  return 'EFFETTO=tono:'+(tono>0?'+':'')+tono+' grana:'+grana;
+}
+function setEdFx(tono, grana){
+  const t=document.getElementById('edTono'), g=document.getElementById('edGrana');
+  const tv=String(Math.round(tono*2)/2), gv=String(Math.round(grana/5)*5);
+  if(![...t.options].some(o=>o.value===tv)) t.appendChild(new Option(tv+' semitoni', tv));
+  if(![...g.options].some(o=>o.value===gv)) g.appendChild(new Option(gv+' ms', gv));
+  t.value=tv; g.value=gv;
 }
 function openCharEd(name){
   editingChar=name||null;
@@ -3948,6 +4082,7 @@ function openCharEd(name){
   document.getElementById('edName').value=char?.name||'';
   document.getElementById('edPrompt').value=char?.prompt||'';
   document.getElementById('edVoice').value=char?.voice||'';
+  setEdFx(charTono(char), charGrana(char));
   document.getElementById('btnCharDel').style.display=char?'':'none';
   document.getElementById('charEd').classList.add('open');
   setTimeout(()=>document.getElementById('edName').focus(),50);
@@ -3959,7 +4094,10 @@ function saveChar(){
   let chars=getChars();
   if(editingChar&&editingChar!==name) chars=chars.filter(c=>c.name!==editingChar);
   const idx=chars.findIndex(c=>c.name===name);
-  if(idx>=0) chars[idx]={name,prompt,voice}; else chars.push({name,prompt,voice});
+  const tono=parseFloat(document.getElementById('edTono').value)||0;
+  const grana=parseFloat(document.getElementById('edGrana').value)||VOICE_FX_DEFAULT_GRANA;
+  const entry={name,prompt,voice,tono,grana};
+  if(idx>=0) chars[idx]=entry; else chars.push(entry);
   saveCharsLS(chars);
   try{localStorage.setItem(LS_LAST,name);}catch(e){}
   renderChars(); document.getElementById('selChar').value=name; onCharChg(); closeCharEd();
@@ -3975,7 +4113,7 @@ function exportChar(){
   const name=document.getElementById('selChar').value;
   const char=getChars().find(c=>c.name===name);
   if(!char){toast('⚠️ Nessun personaggio selezionato');return;}
-  const txt='NOME='+char.name+'\nVOCE='+( char.voice||'')+'\n'+char.prompt;
+  const txt='NOME='+char.name+'\nVOCE='+( char.voice||'')+'\n'+formatEffettoLine(charTono(char),charGrana(char))+'\n'+char.prompt;
   const url=URL.createObjectURL(new Blob([txt],{type:'text/plain'}));
   const a=document.createElement('a'); a.href=url; a.download=char.name.replace(/\s+/g,'_')+'.txt'; a.click();
   URL.revokeObjectURL(url); toast('📤 Esportato');
@@ -3988,10 +4126,13 @@ function importChar(inp){
     let name=file.name.replace('.txt',''),voice='',start=0;
     if(lines[0]?.startsWith('NOME=')){name=lines[0].slice(5).trim();start++;}
     if(lines[start]?.startsWith('VOCE=')){voice=lines[start].slice(5).trim();start++;}
+    let fx={tono:0, grana:VOICE_FX_DEFAULT_GRANA};
+    if(/^EFFETTO\s*=/i.test(lines[start]||'')){ fx=parseEffettoLine(lines[start]); start++; }
     const prompt=lines.slice(start).join('\n').trim();
     document.getElementById('edName').value=name;
     document.getElementById('edPrompt').value=prompt;
     document.getElementById('edVoice').value=voice;
+    setEdFx(fx.tono, fx.grana);
     document.getElementById('btnCharDel').style.display='none';
     document.getElementById('charEdTitle').textContent='✏️ Importa';
     editingChar=null; document.getElementById('charEd').classList.add('open');
