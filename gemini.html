@@ -71,7 +71,7 @@
 
     /* VU */
     .vu-top{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:7px}
-    .rms-val{font-family:var(--mono);font-size:2rem;font-weight:700;letter-spacing:4px;color:var(--green);transition:color .08s;line-height:1;min-width:80px;text-align:right}
+    .rms-val{font-family:var(--mono);font-size:1.8rem;font-weight:700;letter-spacing:1px;white-space:nowrap;color:var(--green);transition:color .08s;line-height:1;min-width:80px;text-align:right}
     .rms-val.y{color:var(--yellow)}.rms-val.r{color:var(--red)}
     .vu-wrap{position:relative;height:34px;background:#040c15;border-radius:7px;overflow:hidden;border:1px solid var(--bord)}
     .vu-segs{display:flex;height:100%;gap:2px;padding:4px}
@@ -80,6 +80,7 @@
     .seg.y{background:var(--yellow);box-shadow:0 0 5px rgba(255,184,0,.6)}
     .seg.r{background:var(--red);box-shadow:0 0 5px rgba(255,61,61,.6)}
     .seg.muted{background:#1a0505!important;box-shadow:none!important}
+    .nfl{position:absolute;top:0;bottom:0;width:2px;background:#9fb3c8;opacity:.55;pointer-events:none}
     .thr{position:absolute;top:0;bottom:0;width:2px;background:var(--red);opacity:.85;pointer-events:none}
     .thr::before{content:'▼';position:absolute;top:-1px;left:50%;transform:translateX(-50%);font-size:.45rem;color:var(--red)}
 
@@ -253,11 +254,11 @@
   <div class="vu-top">
     <div>
       <div class="card-hd" style="margin:0">🎤 Input Level</div>
-      <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);margin-top:2px">frequenza vocale · linea rossa = soglia VAD</div>
+      <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);margin-top:2px">livello in dB · linea grigia = rumore di fondo · linea rossa = soglia VAD (solo manuale)</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
       <button id="btnZero" onclick="calibrateNoise()" style="font-family:var(--mono);font-size:.55rem;padding:5px 9px;background:var(--surf);border:1px solid var(--bord);border-radius:7px;color:var(--muted);cursor:pointer;white-space:nowrap;letter-spacing:1px">LIV.ZERO</button>
-      <div class="rms-val" id="rmsVal"> 0%</div>
+      <div class="rms-val" id="rmsVal">-∞ dB</div>
     </div>
   </div>
   <!-- selezione mic -->
@@ -268,6 +269,7 @@
   </div>
   <div class="vu-wrap">
     <div class="vu-segs" id="vuSegs"></div>
+    <div class="nfl" id="nflLine"></div>
     <div class="thr" id="thrLine"></div>
     <div class="vu-mute-overlay" id="vuMuteOverlay">🔇 MIC SOSPESO — ROBOT PARLA</div>
   </div>
@@ -280,9 +282,9 @@
     <div class="sticks" style="position:relative;display:block;height:.85rem"><span style="position:absolute;left:0">0%</span><span style="position:absolute;left:66.7%;transform:translateX(-50%)">◆ 100%</span><span style="position:absolute;right:0">150%</span></div>
   </div>
   <div class="sg">
-    <div class="sh"><span class="l">Soglia VAD <span style="font-size:.6rem;color:var(--muted)">(solo VAD Manuale)</span></span><span class="v" id="vThr">200</span></div>
-    <input type="range" id="rThr" min="100" max="6000" step="100" value="200" oninput="oThr(this.value)">
-    <div class="sticks"><span>100</span><span>3000</span><span>6000</span></div>
+    <div class="sh"><span class="l">Soglia VAD <span style="font-size:.6rem;color:var(--muted)">(solo VAD Manuale)</span></span><span class="v" id="vThr">-40 dB</span></div>
+    <input type="range" id="rThr" min="-60" max="-10" step="1" value="-40" oninput="oThr(this.value)">
+    <div class="sticks"><span>-60 dB</span><span>-35</span><span>-10 dB</span></div>
   </div>
 </div>
 
@@ -1189,35 +1191,33 @@ const VISION_REDESCRIBE_WINDOW_MS = 30000;
 
 // ═══ GATE VOCE ADATTIVO (modalità 'voice') ═══
 // Niente soglia fissa da tarare a mano: il sistema stima in continuo il rumore
-// di fondo (vidBgNoise) e considera "voce" solo ciò che lo supera di un margine.
+// di fondo (vidBgNoiseDb) e considera "voce" solo ciò che lo supera di un margine.
 // In fiera col caos il fondo sale → la soglia sale da sola (non spariamo frame
 // sull'ambiente). Quando torna la calma il fondo scende → torna sensibile.
 // Tutto automatico: l'operatore non deve toccare nulla durante l'evento.
 //
-// vidBgNoise e vidEnvFast sono aggiornati ad ALTA frequenza nel loop VU (~60fps),
+// vidBgNoiseDb e vidEnvFastDb sono aggiornati ad ALTA frequenza nel loop VU (~60fps),
 // non nel lento interval dei frame, così la stima è stabile e non "a scatti".
-let vidBgNoise = 0.05;   // stima rumore di fondo (0-1), parte bassa
-let vidEnvFast = 0;      // inviluppo veloce del livello corrente (voce)
-// Margini del gate: la voce deve superare il fondo di MULT volte E di ABS in assoluto.
-// Sono robusti e indipendenti dall'ambiente (non vanno tarati): è il FONDO che si muove.
-const VOICE_MARGIN_MULT = 1.8;   // voce ≥ 1.8× il rumore di fondo stimato
-const VOICE_MARGIN_ABS  = 0.05;  // …e comunque almeno +0.05 sopra il fondo (anti-jitter nel silenzio)
+let vidBgNoiseDb = -60;   // stima rumore di fondo (dBFS)
+let vidEnvFastDb = -100;  // inviluppo veloce del livello corrente (voce)
+// La voce deve superare il fondo stimato di questo margine. È il FONDO che si muove
+// con l'ambiente, il margine resta fisso (non va tarato durante l'evento).
+const VOICE_MARGIN_DB = 10;
 const VOICE_HOLD_MS=1500;        // coda di 1.5s dopo l'ultima voce: il frame resta nel turno
 let lastVoiceActivityAt=0;       // timestamp ultima voce rilevata
 
 // Aggiornamento adattivo del fondo + inviluppo. Chiamata dal loop VU ad ogni frame.
 // Asimmetrico: scende in fretta (ambiente che si calma) e sale piano (così una voce
 // o un transiente non gonfiano il fondo facendo "sparire" la voce stessa).
-function updateVoiceGateEstimate(pct){
-  // inviluppo veloce della voce (smussa il jitter di singolo frame)
-  vidEnvFast += (pct - vidEnvFast) * 0.30;
-  if(pct < vidBgNoise){
-    vidBgNoise += (pct - vidBgNoise) * 0.05;   // scende: ~0.3s a 60fps
+function updateVoiceGateEstimate(db){
+  vidEnvFastDb += (db - vidEnvFastDb) * 0.30;
+  if(db < vidBgNoiseDb){
+    vidBgNoiseDb += (db - vidBgNoiseDb) * 0.05;    // scende: ~0.3s a 60fps
   }else{
-    vidBgNoise += (pct - vidBgNoise) * 0.0025;  // sale: ~7s a 60fps (lento di proposito)
+    vidBgNoiseDb += (db - vidBgNoiseDb) * 0.0025;  // sale: ~7s a 60fps (lento di proposito)
   }
-  if(vidBgNoise < 0.02) vidBgNoise = 0.02;
-  if(vidBgNoise > 0.6)  vidBgNoise = 0.6;
+  if(vidBgNoiseDb < -90) vidBgNoiseDb = -90;
+  if(vidBgNoiseDb > -20) vidBgNoiseDb = -20;
 }
 
 function updateVidMode(mode){
@@ -1298,7 +1298,17 @@ let chatLogStartedAt=null; // timestamp inizio sessione (per nome file)
 // mic/VU
 let sharedMicStream=null, vuCtx=null, vuAnalyser=null, vuRaf=null;
 let intentionalMicStop=false; // FIX iPhone: true = stop voluto da disc(), il listener 'ended' non riavvia
-let vuNoiseFloor=0;   // impostato manualmente con LIV.ZERO
+// ═══ V-METER IN dB (22/12/2026) ═══
+// Prima la barra mostrava il bin di frequenza più alto su una scala che parte da
+// −100 dB, con un "boost" ^0.55: il fruscio di una stanza silenziosa (−60/−70 dBFS)
+// segnava 20-40% e una voce normale già 90-99%. Ora: livello RMS reale del segnale
+// (dBFS), scala lineare in dB da vuFloorDb (0%) a 0 dBFS (100%), sale subito e
+// scende lentamente come un VU vero. LIV.ZERO porta lo 0% appena sopra il rumore.
+const VU_FLOOR_DEFAULT=-60;   // dB corrispondenti a 0% della barra
+const VU_DECAY_DB_S=40;       // velocità di ritorno della barra (dB al secondo)
+let vuFloorDb=VU_FLOOR_DEFAULT;
+let vuLevelDb=-100;           // livello mostrato (gain incluso): usato anche da VAD manuale e gate video
+let vuPeakDb=-100, vuLastT=0, vuTimeBuf=null, vuMeterAnalyser=null;
 let vuDisplayPct=0;   // livello display corrente (0-1), usato dal VAD gate
 let vuCalibActive=false, vuCalibFrames=0, vuCalibMax=0;
 // Chiave localStorage mantenuta per compatibilità coi backup esistenti.
@@ -1308,7 +1318,7 @@ const LS_NOISE_GATE='gemini_noise_gate';
 
 function calibrateNoise(){
   // Misura il rumore di fondo per ~1.5 secondi (90 frame a ~60fps)
-  vuCalibActive=true; vuCalibFrames=90; vuCalibMax=0;
+  vuCalibActive=true; vuCalibFrames=90; vuCalibMax=-200;
   const btn=document.getElementById('btnZero');
   if(btn){btn.textContent='⏳ ...';btn.style.borderColor='var(--yellow)';btn.style.color='var(--yellow)';}
   toast('🎤 Misuro silenzio...');
@@ -1584,33 +1594,36 @@ function buildVU(){
   vuEl=document.getElementById('vuSegs');
   for(let i=0;i<N_SEGS;i++){const d=document.createElement('div');d.className='seg';vuEl.appendChild(d);}
 }
-function drawVU(level){
-  localVadLevel=level;  // peak grezzo 0-255, aggiornato ogni frame
-  // Calcola il livello display: corretto dal noise floor (LIV.ZERO), scalato col gain
-  const corrected = Math.max(0, level - vuNoiseFloor);
-  const gainDisplay = parseInt(document.getElementById('rGain').value) / 100;
-  const withGain = Math.min(255, corrected * gainDisplay);
-  const scale = Math.max(1, 255 - vuNoiseFloor);
-  const pct = Math.min(1, withGain / scale);
-  // vuDisplayPct: la percentuale effettivamente mostrata — usata dal VAD gate
-  vuDisplayPct = pct;
+function drawVU(levelDb, peakDb){
+  localVadLevel=levelDb;
+  const span=Math.max(1, -vuFloorDb);
+  const toPct=db=>Math.max(0, Math.min(1, (db - vuFloorDb)/span));
+  const pct=toPct(levelDb);
+  vuDisplayPct=pct;
   const lit=Math.round(pct*N_SEGS);
-  // Barra rossa: posizionata sulla stessa scala del display (0-1)
-  // thrPct rappresenta la soglia come frazione 0-1 del display
-  const thrRaw=parseInt(document.getElementById('rThr').value);
-  const thrPct=Math.min(1, Math.pow((thrRaw/6000), 0.55));
-  document.getElementById('thrLine').style.left=(thrPct*100)+'%';
+  // Linea rossa = soglia del VAD manuale (in dB), visibile solo in quella modalità
+  const thrEl=document.getElementById('thrLine');
+  const manual=(document.getElementById('selVad')?.value==='manual_vad');
+  thrEl.style.display = manual ? '' : 'none';
+  thrEl.style.left=(toPct(parseFloat(document.getElementById('rThr').value)||-40)*100)+'%';
+  // Linea grigia = rumore di fondo stimato: la voce deve stare ben a destra di questa
+  const nfl=document.getElementById('nflLine');
+  if(nfl) nfl.style.left=(toPct(vidBgNoiseDb)*100)+'%';
   const s=vuEl.children;
   // VU "spento" sia con auto-mute attivo (robot parla) sia con mute manuale.
-  // Usa la stessa classe .seg.muted già definita nel CSS.
   const isMutedNow = autoMuteSuspended || muted;
   for(let i=0;i<N_SEGS;i++){
     if(isMutedNow){s[i].className='seg muted';}
-    else{const p=(i+1)/N_SEGS; s[i].className='seg '+(i<lit?(p<.6?'g':p<.85?'y':'r'):'');}
+    else{
+      // colore per dB reali: verde fino a −18, giallo fino a −6, rosso sopra (vicino alla saturazione)
+      const segDb=vuFloorDb+span*(i+1)/N_SEGS;
+      s[i].className='seg '+(i<lit?(segDb<=-18?'g':segDb<=-6?'y':'r'):'');
+    }
   }
   const el=document.getElementById('rmsVal');
-  el.textContent=String(Math.round(pct*100)).padStart(3,' ')+'%';
-  el.className='rms-val'+(pct>.85?' r':pct>.6?' y':'');
+  el.textContent=(levelDb<=-99?'-∞':Math.round(levelDb))+' dB';
+  el.className='rms-val'+(peakDb>-1?' r':levelDb>-12?' y':'');
+
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1904,7 +1917,7 @@ async function startVuMonitor(forceDeviceId){
   if(vuRaf){cancelAnimationFrame(vuRaf);vuRaf=null;}
   if(vuCtx&&vuCtx.state!=='closed'){
     try{await vuCtx.close();}catch(e){}
-    vuCtx=null; vuAnalyser=null;
+    vuCtx=null; vuAnalyser=null; vuMeterAnalyser=null;
     await new Promise(r=>setTimeout(r,250));
   }
   try{
@@ -1978,7 +1991,7 @@ async function startVuMonitor(forceDeviceId){
       setTimeout(()=>startVuMonitor().catch(e=>dbg('❌ Restart mic: '+e.message)), 1500);
     });
 
-    vuNoiseFloor=0; vuCalibActive=false; // reset al cambio mic
+    vuFloorDb=VU_FLOOR_DEFAULT; vuCalibActive=false; vuLevelDb=-100; vuLastT=0; // reset al cambio mic
     vuCtx=new (window.AudioContext||window.webkitAudioContext)();
     dbg('🔊 AudioContext: '+vuCtx.sampleRate+'Hz state:'+vuCtx.state);
     if(vuCtx.state==='suspended'){try{await vuCtx.resume();}catch(e){}}
@@ -1992,7 +2005,14 @@ async function startVuMonitor(forceDeviceId){
     }
 
     vuAnalyser=vuCtx.createAnalyser(); vuAnalyser.fftSize=512; vuAnalyser.smoothingTimeConstant=0.3;
-    vuCtx.createMediaStreamSource(sharedMicStream).connect(vuAnalyser);
+    const vuSrcNode=vuCtx.createMediaStreamSource(sharedMicStream);
+    vuSrcNode.connect(vuAnalyser);   // ramo che porta l'audio a Gemini: invariato
+    // Ramo separato solo per il v-meter: passa-alto 90 Hz (ignora rombi e colpi sul
+    // telefono), poi lettura del segnale nel tempo. Non tocca l'audio inviato a Gemini.
+    const vuHp=vuCtx.createBiquadFilter(); vuHp.type='highpass'; vuHp.frequency.value=90;
+    vuMeterAnalyser=vuCtx.createAnalyser(); vuMeterAnalyser.fftSize=1024;
+    vuSrcNode.connect(vuHp); vuHp.connect(vuMeterAnalyser);
+    vuTimeBuf=new Float32Array(vuMeterAnalyser.fftSize);
     dot('dMic','on');
 
     // Loop VU
@@ -2000,34 +2020,38 @@ async function startVuMonitor(forceDeviceId){
     (function tick(){
       vuRaf=requestAnimationFrame(tick);
       if(!vuAnalyser||!vuCtx||vuCtx.state!=='running')return;
-      const d=new Uint8Array(vuAnalyser.frequencyBinCount);
-      vuAnalyser.getByteFrequencyData(d);
-      const binHz=vuCtx.sampleRate/vuAnalyser.fftSize;
-      const lo=Math.floor(80/binHz),hi=Math.min(Math.floor(8000/binHz),d.length-1);
-      let peak=0;
-      for(let i=lo;i<=hi;i++){if(d[i]>peak)peak=d[i];}
-      const boosted=Math.min(255, Math.pow(peak/255, 0.55)*255);
-      // Se calibrazione manuale attiva, accumula il massimo per N frame
+      if(!vuMeterAnalyser) return;
+      vuMeterAnalyser.getFloatTimeDomainData(vuTimeBuf);
+      let sum=0, pk=0;
+      for(let i=0;i<vuTimeBuf.length;i++){ const x=vuTimeBuf[i]; sum+=x*x; const a=x<0?-x:x; if(a>pk) pk=a; }
+      // il gain del microfono cambia anche ciò che riceve Gemini: lo mostriamo nel livello
+      const gainDb=20*Math.log10(Math.max(1e-6, parseInt(document.getElementById('rGain').value)/100));
+      const rawDb=10*Math.log10(sum/vuTimeBuf.length + 1e-12) + gainDb;   // RMS in dBFS
+      const pkDb=20*Math.log10(pk + 1e-9) + gainDb;
+      // sale subito, scende di VU_DECAY_DB_S dB al secondo (lettura stabile, non nervosa)
+      const tNow=performance.now(), dt=vuLastT?Math.min(0.2,(tNow-vuLastT)/1000):0; vuLastT=tNow;
+      vuLevelDb = rawDb>vuLevelDb ? rawDb : Math.max(rawDb, vuLevelDb - VU_DECAY_DB_S*dt);
+      vuPeakDb = pkDb;
+      // LIV.ZERO: misura il rumore per ~1,5 s e porta lo 0% della barra 3 dB sopra
       if(vuCalibActive){
-        vuCalibMax=Math.max(vuCalibMax, boosted);
+        vuCalibMax=Math.max(vuCalibMax, rawDb);
         vuCalibFrames--;
         if(vuCalibFrames<=0){
-          vuNoiseFloor=vuCalibMax;
+          vuFloorDb=Math.max(-80, Math.min(-25, Math.round(vuCalibMax+3)));
           vuCalibActive=false;
-          // Reset VAD state dopo calibrazione: evita che il gate blocchi l'audio
           vadWasActive=false; vadSilenceFrames=0;
           const btn=document.getElementById('btnZero');
           if(btn){btn.textContent='LIV.ZERO';btn.style.borderColor='var(--bord)';btn.style.color='var(--muted)';}
-          dbg('🎤 Noise floor impostato: '+Math.round(vuNoiseFloor));
-          toast('✅ Livello zero: '+Math.round(vuNoiseFloor));
+          dbg('🎤 Livello zero: barra da '+vuFloorDb+' dB (rumore misurato '+Math.round(vuCalibMax)+' dB)');
+          toast('✅ Livello zero: '+vuFloorDb+' dB');
         }
       }
-      drawVU(boosted);
-      // Stima adattiva del rumore di fondo per il gate video "modalità voce".
-      // Gira qui (~60fps) per essere stabile; usa vuDisplayPct già normalizzato (0-1).
-      updateVoiceGateEstimate(vuDisplayPct);
+      drawVU(vuLevelDb, vuPeakDb);
+      // Stima adattiva del rumore di fondo (gate video "modalità voce" e linea grigia):
+      // usa il livello istantaneo, non quello con ritorno lento, per non gonfiare il fondo
+      updateVoiceGateEstimate(rawDb);
       const now=Date.now();
-      if(now-vuLogT>3000){vuLogT=now;console.log('[VU] peak:'+peak+' boosted:'+Math.round(boosted)+' floor:'+Math.round(vuNoiseFloor));}
+      if(now-vuLogT>3000){vuLogT=now;console.log('[VU] livello '+vuLevelDb.toFixed(1)+' dB · picco '+pkDb.toFixed(1)+' dB · fondo '+vidBgNoiseDb.toFixed(1)+' dB · zero '+vuFloorDb+' dB');}
     })();
 
     // Avvia watchdog AudioContext
@@ -2607,9 +2631,8 @@ function onChunk(e){
 
   if(vadMode === 'manual_vad'){
     // ── VAD MANUALE: client decide quando inviare activityStart/End ─────
-    const thrRaw=parseInt(document.getElementById('rThr').value);
-    const thrPct=Math.min(1, Math.pow((thrRaw/6000), 0.55));
-    const above = (vuDisplayPct >= thrPct);
+    const thrDb=parseFloat(document.getElementById('rThr').value)||-40;
+    const above = (vuLevelDb >= thrDb);
     const silMs = parseInt(document.getElementById('rSilMan')?.value || '600');
 
     if(above){
@@ -3166,13 +3189,14 @@ function disc(clearHandle=false){
     // esplicitamente qui (segmenti spenti + testo a 0%), come dopo un CONNETTI pulito.
     vuDisplayPct=0;
     if(vuEl){ for(let _i=0;_i<vuEl.children.length;_i++) vuEl.children[_i].className='seg'; }
-    { const _rv=document.getElementById('rmsVal'); if(_rv){ _rv.textContent='  0%'; _rv.className='rms-val'; } }
+    { const _rv=document.getElementById('rmsVal'); if(_rv){ _rv.textContent='-∞ dB'; _rv.className='rms-val'; } }
+    vuLevelDb=-100;
     if(sharedMicStream){
       try{sharedMicStream.getTracks().forEach(t=>{try{t.stop();}catch{}});}catch{}
       sharedMicStream=null;
     }
     if(vuCtx&&vuCtx.state!=='closed'){try{vuCtx.close();}catch{}}
-    vuCtx=null; vuAnalyser=null;
+    vuCtx=null; vuAnalyser=null; vuMeterAnalyser=null;
     voiceFxNode=null; voiceFxCtx=null;
     dbg('🔇 Disconnessione volontaria — mic e AudioContext rilasciati');
     // Riarma il flag dopo 3s: il prossimo CONNETTI ricrea tutto da zero
@@ -3590,13 +3614,13 @@ function startVideoStream(){
     // nemmeno qui per via della GUARD #1 sopra.
     const now = Date.now();
     if(VIDEO_CAPTURE_MODE === 'voice'){
-      // Soglia ADATTIVA: la voce deve superare il rumore di fondo stimato (vidBgNoise)
+      // Soglia ADATTIVA: la voce deve superare il rumore di fondo stimato (vidBgNoiseDb)
       // di un margine. La soglia segue l'ambiente: caos → sale, calma → scende.
       // Nessuna costante da tarare a mano durante l'evento.
       // Conta come "parla" anche mentre il robot risponde, così un'interruzione
       // dell'utente con domanda visiva ha già il frame nel turno.
-      const speakThresh = Math.max(vidBgNoise * VOICE_MARGIN_MULT, vidBgNoise + VOICE_MARGIN_ABS);
-      if(vidEnvFast >= speakThresh){ lastVoiceActivityAt = now; }
+      const speakThresh = vidBgNoiseDb + VOICE_MARGIN_DB;
+      if(vidEnvFastDb >= speakThresh){ lastVoiceActivityAt = now; }
       const withinHold = (now - lastVoiceActivityAt) <= VOICE_HOLD_MS;
       if(!withinHold){
         // Silenzio (relativo al fondo corrente): non inviare. Indicatore "in attesa".
@@ -3605,7 +3629,7 @@ function startVideoStream(){
         const v0=document.getElementById('camVideo'); if(v0) v0.classList.remove('vision-pulse');
         if(now - voiceSkipLogAt > 15000){
           voiceSkipLogAt=now;
-          dbg('🤫 Voce: silenzio · fondo='+vidBgNoise.toFixed(2)+' soglia='+speakThresh.toFixed(2)+' liv='+vidEnvFast.toFixed(2)+' (cam attiva, 0 frame)');
+          dbg('🤫 Voce: silenzio · fondo '+Math.round(vidBgNoiseDb)+' dB · soglia '+Math.round(speakThresh)+' dB · livello '+Math.round(vidEnvFastDb)+' dB (cam attiva, 0 frame)');
         }
         return;
       }
@@ -3878,7 +3902,7 @@ function oGain(v){
     workletNode.port.postMessage({cmd:'gain', value:parseInt(v)/100});
   }
 }
-function oThr(v){document.getElementById('vThr').textContent=v;}
+function oThr(v){document.getElementById('vThr').textContent=v+' dB';}
 function oSil(v){document.getElementById('vSil').textContent=v+' ms';}
 function oSilSem(v){document.getElementById('vSilSem').textContent=v+' ms';}
 function oSilMan(v){document.getElementById('vSilMan').textContent=v+' ms';}
