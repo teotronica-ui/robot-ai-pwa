@@ -372,6 +372,14 @@
     <input type="text" id="inSnapPhrases" oninput="updateSnapPhrases(this.value)" placeholder="cosa vedi, cosa stai guardando" autocomplete="off">
     <div style="font-size:.58rem;color:var(--muted);margin-top:3px;font-family:var(--mono)">Foto + descrizione immediata appena una frase compare nella trascrizione · cooldown 3s anti-doppio scatto</div>
   </div>
+  <!-- Interruttore descrizione immediata dopo lo scatto (solo Manuale / A comando vocale) -->
+  <div class="trow" id="pSnapNow" style="margin-top:7px;display:none">
+    <div>
+      <div class="tlbl">📸 Descrivi subito dopo lo scatto</div>
+      <div class="tsub">Spento: il robot dice una frase d'attesa e descrive quando glielo richiedono · Acceso: descrive appena la foto è pronta (da provare su Gemini Live 1) · vale subito</div>
+    </div>
+    <label class="tsw"><input type="checkbox" id="chkSnapNow" onchange="setSnapDescribeNow(this.checked)"><span class="ts"></span></label>
+  </div>
   <!-- Frequenza di campionamento video: tradeoff reattività ↔ token consumati.
        1 fps = max consentito da Gemini (~263 tok/sec); 0.2 fps = 1 frame ogni 5 sec (~52 tok/sec). -->
   <div style="display:flex;align-items:center;gap:8px;margin-top:9px;font-family:var(--mono);font-size:.58rem;color:var(--muted)">
@@ -547,7 +555,7 @@
         <option value="MEDIUM">Medium — risposte più costruite</option>
         <option value="HIGH">High — massima profondità, pause più lunghe</option>
       </select>
-      <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);margin-top:4px">Low/Medium/High: il robot può dire una frase d'attesa mentre ragiona · vale dalla prossima connessione</div>
+      <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);margin-top:4px">Low/Medium/High: il robot può dire una frase d'attesa mentre ragiona e risponde più tardi · costa di più (token di ragionamento) · vale dalla prossima connessione</div>
     </div>
   </div>
   <div class="trow" style="margin-top:8px">
@@ -918,11 +926,13 @@ const OUTPUT_SR=24000;   // audio in uscita da Gemini (Hz)
 // Il text input ($0.75) e text output ($4.50) sono più economici dell'audio
 // ($3 in / $12 out) ma il tuo uso è prevalentemente audio, quindi sovrastimiamo di poco.
 const PRICES={
-  // Prezzi audio ufficiali (ai.google.dev, dic. 2026): identici sui tre modelli.
-  // I token di ragionamento si pagano come output.
-  'gemini-live-1':{ai:3.0,ao:12.0},
-  'gemini-4-live':{ai:3.0,ao:12.0},
-  'gemini-3.8-live':{ai:3.0,ao:12.0}
+  // Prezzi ufficiali in $ per milione di token (pagine modello, dic. 2026), identici sui tre modelli:
+  // ai = audio in ingresso, ao = audio in uscita, th = token di ragionamento
+  // (fatturati come "output testo, ragionamento incluso": 4,50 $). Arrivano in
+  // usageMetadata.thoughtsTokenCount, separati da responseTokenCount.
+  'gemini-live-1':{ai:3.0,ao:12.0,th:4.5},
+  'gemini-4-live':{ai:3.0,ao:12.0,th:4.5},
+  'gemini-3.8-live':{ai:3.0,ao:12.0,th:4.5}
 };
 // Tassi token (per stima, sovrascritti da usageMetadata quando arriva)
 const TOK_RATE_AUDIO_OUT=32;
@@ -1094,6 +1104,47 @@ function updateSysDsp(cb){
 }
 let API_KEY='', activePrompt='Sei un assistente vocale. Rispondi sempre in italiano.', activeVoice='Aoede';
 let ws=null, audioCtx=null, workletNode=null;
+
+// ═══ SILENZIO DI MANTENIMENTO (23/12/2026) ═══
+// Doc ufficiale (gestione sessioni): su BidiGenerateContent il server chiude con 1008
+// ("client inactivity") dopo 120 s senza messaggi dal telefono, senza GoAway; i PING/PONG
+// del WebSocket non contano. Succede in Mute o quando il microfono non manda nulla a
+// lungo. Rimedio indicato da Google: mandare silenzio PCM a 16 kHz.
+// Mandiamo 100 ms di silenzio SOLO se da 20 s non è partito NESSUN messaggio: con il
+// microfono attivo l'audio parte di continuo e questo non scatta mai.
+// Solo con VAD automatico (server/semantico): in VAD Manuale l'audio fuori da
+// activityStart/activityEnd non è documentato, quindi lì nulla cambia.
+const KEEPALIVE_IDLE_MS = 20000;   // silenzio dopo 20 s senza invii (il limite di Google è 120 s)
+const KEEPALIVE_CHECK_MS = 5000;   // controllo ogni 5 s
+const KEEPALIVE_SILENCE_B64 = btoa('\0'.repeat(3200)); // 100 ms di PCM16 mono 16 kHz a zero
+let lastClientSendAt = 0, keepAliveTimer = null, keepAliveCount = 0;
+let sessionVadMode = 'server_vad'; // VAD con cui è stata aperta la sessione corrente
+function startKeepAlive(){
+  stopKeepAlive();
+  keepAliveCount = 0;
+  keepAliveTimer = setInterval(keepAliveTick, KEEPALIVE_CHECK_MS);
+}
+function stopKeepAlive(){
+  if(keepAliveTimer){ clearInterval(keepAliveTimer); keepAliveTimer = null; }
+}
+function keepAliveTick(){
+  if(!ws || ws.readyState !== WebSocket.OPEN || !setupReady) return;
+  if(sessionVadMode === 'manual_vad') return;
+  if(Date.now() - lastClientSendAt < KEEPALIVE_IDLE_MS) return;
+  try{
+    ws.send(JSON.stringify({realtimeInput:{audio:{data:KEEPALIVE_SILENCE_B64, mimeType:'audio/pcm;rate=16000'}}}));
+    keepAliveCount++;
+    if(keepAliveCount === 1 || keepAliveCount % 6 === 0){
+      dbg('🤫 Silenzio di mantenimento #'+keepAliveCount+' (nessun invio da '+Math.round(KEEPALIVE_IDLE_MS/1000)+' s: evita la chiusura per inattività)');
+    }
+  }catch(e){ dbg('❌ silenzio di mantenimento: '+e.message); }
+}
+
+// ═══ CHIAMATE VISIONE ANNULLATE (23/12/2026) ═══
+// Su Gemini Live 1 il server manda toolCallCancellation {ids:[...]} quando qualcuno
+// interrompe mentre una funzione BLOCKING è in corso (doc strumenti + riferimento API).
+// Per quegli id NON mandiamo la toolResponse: il modello ha già cambiato argomento.
+const cancelledToolIds = new Set();
 let muted=false, connected=false, isRec=false, recChunks=[];
 let lastRxTime=0; // ═══ DIAGNOSTICO: timestamp ultimo messaggio dal server (per heartbeat) ═══
 let audioQ=[], playing=false, analyser=null, silStart=null;
@@ -1117,7 +1168,7 @@ let turnRecentlyComplete=true;
 // Viene rimesso a false al primo chunk di un NUOVO turno (vedi onMsg), su interrupted,
 // su turnComplete e su disconnect.
 let turnAudioStarted=false;
-let tok={ai:0,ao:0,aoEstimateTurn:0};
+let tok={ai:0,ao:0,th:0,aoEstimateTurn:0};
 let editingChar=null, camStream=null, camActive=false;
 let videoStreamInterval=null; // streaming video continuo per Gemini Live API
 // Frame rate video: configurabile via slider (0.2 - 1.0 fps).
@@ -1186,6 +1237,27 @@ const VISION_TOOL_DECL = {
 // entro questa finestra un nuovo toolCall è trattato come "descrivi", non "scatta".
 let lastVisionSnapAt = 0;
 const VISION_REDESCRIBE_WINDOW_MS = 30000;
+// Interruttore "Descrivi subito dopo lo scatto" (23/12/2026, spento di serie).
+// Spento = flusso in due tempi qui sopra. Acceso = dopo lo scatto la risposta allo
+// strumento chiede di descrivere subito (su Live 1 con BLOCKING il robot aspetta già
+// la foto). Cambia solo la risposta allo strumento: vale subito, senza riconnettere.
+// Conta solo nelle modalità Manuale e A comando vocale (in Continuo e Voce il robot
+// vede già in tempo reale e descrive subito).
+const LS_SNAP_DESCRIBE_NOW='gemini_snap_describe_now';
+let snapDescribeNow=(()=>{ try{ return localStorage.getItem(LS_SNAP_DESCRIBE_NOW)==='1'; }catch{ return false; } })();
+function setSnapDescribeNow(on){
+  snapDescribeNow=!!on;
+  try{ localStorage.setItem(LS_SNAP_DESCRIBE_NOW, snapDescribeNow?'1':'0'); }catch{}
+  lastVisionSnapAt=0;
+  dbg('📸 Dopo lo scatto: '+(snapDescribeNow?'descrive subito':'frase d\'attesa, descrive alla richiesta'));
+  toast(snapDescribeNow?'📸 Descrive subito dopo lo scatto':'📸 Dopo lo scatto: frase d\'attesa');
+}
+function updSnapNowUI(){
+  const row=document.getElementById('pSnapNow');
+  if(row) row.style.display=(VIDEO_CAPTURE_MODE==='manual'||VIDEO_CAPTURE_MODE==='keyword')?'':'none';
+  const chk=document.getElementById('chkSnapNow');
+  if(chk) chk.checked=snapDescribeNow;
+}
 
 // ═══ GATE VOCE ADATTIVO (modalità 'voice') ═══
 // Niente soglia fissa da tarare a mano: il sistema stima in continuo il rumore
@@ -1228,6 +1300,7 @@ function updateVidMode(mode){
   // STEP 7: mostra il campo frasi trigger solo in modalità keyword
   const pp=document.getElementById('pSnapPhrases');
   if(pp) pp.style.display = (VIDEO_CAPTURE_MODE==='keyword') ? 'block' : 'none';
+  updSnapNowUI(); // interruttore 'descrivi subito': solo Manuale / A comando vocale
   // Gestione transizioni a sessione attiva:
   // - verso 'manual'/'keyword': se c'è uno streaming attivo, fermalo (no auto-frame).
   // - verso 'continuous'/'voice': se cam+WS pronti e non sta già girando, avvialo.
@@ -1418,6 +1491,7 @@ function init(){
   }
   const pSP=document.getElementById('pSnapPhrases');
   if(pSP){ pSP.style.display = (VIDEO_CAPTURE_MODE==='keyword') ? 'block' : 'none'; }
+  updSnapNowUI();
   // Ripristina interruttore elaborazione audio di sistema
   const chkVfx=document.getElementById('chkVoiceFx');
   if(chkVfx){ chkVfx.checked = voiceFxOn; }
@@ -2219,14 +2293,17 @@ async function conn(){
     const url=GEMINI_WS+'?key='+API_KEY;
     dbg('🌐 WS → '+apiVer+' · '+model);
     ws=new WebSocket(url);
+    // Ogni messaggio inviato aggiorna lastClientSendAt (serve al silenzio di mantenimento)
+    { const _rawSend = ws.send.bind(ws); ws.send = (d)=>{ lastClientSendAt = Date.now(); return _rawSend(d); }; }
     wsTimeoutTimer=setTimeout(()=>{
       if(!connected){dbg('⏱ Timeout WS');toast('❌ Timeout');disc();scheduleReconnect();}
     },WS_TIMEOUT_MS);
     ws.onopen=()=>{
       dbg('🔗 WS aperto — invio setup'+(sessionHandle?' (resumption)':'')+'...');
       sendSetup();
-      // Nessun keep-alive applicativo: un {realtimeInput:{}} vuoto chiuderebbe il turno
-      // dell'utente. Il WebSocket resta vivo con i PING/PONG gestiti dal browser.
+      // Mai mandare {realtimeInput:{}} vuoto: chiuderebbe il turno dell'utente.
+      // I PING/PONG del browser NON bastano contro il timeout di 120 s: dopo il setup
+      // ci pensa il silenzio di mantenimento (startKeepAlive al setupComplete).
       // Tieni lo schermo attivo finché la sessione vive (essenziale su Android)
       acquireWakeLock();
     };
@@ -2360,6 +2437,7 @@ function sendSetup(){
 
   // ── realtimeInputConfig (VAD) ────────────────────────────────────
   const vadMode = document.getElementById('selVad').value || 'server_vad';
+  sessionVadMode = vadMode; // lo usa il silenzio di mantenimento
   if(vadMode === 'manual_vad'){
     // VAD client-side: Gemini riceve audio ma non taglia, attende activityStart/End nostri
     setup.realtimeInputConfig = {
@@ -2730,9 +2808,12 @@ function scheduleMicRelease(){
     silStart = Date.now();  // sempre, non solo se null
   },releaseMs);
 }
-// interactionStatus (3.8 Extended Thinking). La doc lo mostra sia dentro
-// serverContent sia al livello principale del messaggio: li leggiamo entrambi.
-// Va letto PRIMA del ramo toolCall (che fa return) e prima di turnComplete.
+// interactionStatus (Gemini Live 1 / 4 Live con ragionamento Low-Medium-High).
+// Doc ufficiale: arriva in serverContent.interactionStatus (IN_PROGRESS mentre ragiona
+// o aspetta uno strumento, IDLE quando ha finito tutto). Leggiamo per sicurezza anche
+// il livello principale e toolCall. Va letto PRIMA del ramo toolCall (che fa return)
+// e prima di turnComplete: con il ragionamento turnComplete chiude solo la singola
+// frase (es. la frase d'attesa), la fine vera è IDLE.
 function handleInteractionStatus(m){
   const st = m.interactionStatus || m.serverContent?.interactionStatus
           || m.toolCall?.interactionStatus;
@@ -2798,6 +2879,7 @@ function onMsg(e){
       }
     }
     setupReady=true;
+    startKeepAlive(); // evita la chiusura per inattività (120 s) in Mute o a microfono fermo
     connected=true;updBtn();setSt('listening');dot('dAI','on');
     reconnectCount=0;hideReconnBar();
     document.getElementById('btnConn').disabled=false;
@@ -2841,6 +2923,12 @@ function onMsg(e){
   // Il modello ha deciso di chiamare un tool (es. "guarda_davanti"). Ramo nuovo e
   // isolato: se il function calling è spento, questo messaggio non arriva mai.
   handleInteractionStatus(m);
+  if(m.toolCallCancellation){
+    const ids = m.toolCallCancellation.ids || [];
+    ids.forEach(id=>cancelledToolIds.add(id));
+    lastVisionSnapAt = 0; // la richiesta interrotta non conta: la prossima scatta una foto nuova
+    dbg('🚫 Chiamata visione annullata dal server (interruzione) · id: '+(ids.join(', ')||'?'));
+  }
   if(m.toolCall){ handleVisionToolCall(m.toolCall); return; }
   if(m.serverContent){
     const sc=m.serverContent;
@@ -2965,7 +3053,7 @@ function onMsg(e){
       // STEP 4: usa handle turnEndTimer così un interrupted può cancellarlo (no race).
       lastSpeechEndAt = speechEndAt;
       if(interactionBusy){
-        // Extended Thinking: era solo una frase d'attesa, il modello sta ancora
+        // Ragionamento Low-High: era solo una frase d'attesa, il modello sta ancora
         // ragionando/cercando → il mic resta chiuso fino a interactionStatus IDLE.
         micReleasePending = true;
         if(turnEndTimer){ clearTimeout(turnEndTimer); turnEndTimer=null; }
@@ -3047,6 +3135,11 @@ function onMsg(e){
     } else if(typeof um.candidatesTokenCount === 'number'){
       tok.ao += um.candidatesTokenCount;
     }
+    // Token di ragionamento: conteggio separato (doc API Live, UsageMetadata.thoughtsTokenCount).
+    // Con Low/Medium/High sono la voce che cresce di più; anche il 3.8 ne riporta un po'.
+    if(typeof um.thoughtsTokenCount === 'number'){
+      tok.th += um.thoughtsTokenCount;
+    }
     // Azzera la stima del turno corrente: ora abbiamo il valore esatto in tok.ao
     tok.aoEstimateTurn = 0;
     renderCost();
@@ -3091,6 +3184,8 @@ function disc(clearHandle=false){
   dbg('🔎 disc() CHIAMATA · clearHandle='+clearHandle+' connected='+connected+' userDisc='+userDisconnected+' wsState='+(ws?ws.readyState:'null'));
   dbg('🔎 disc() STACK: '+(new Error().stack||'').split('\n').slice(2,5).map(s=>s.trim()).join(' ← '));
   connected=false; setupReady=false;
+  stopKeepAlive();
+  cancelledToolIds.clear();
   stopVideoStream(); // ferma streaming video prima di chiudere WS
   clearTimeout(wsTimeoutTimer);
   // FIX BUG CRITICO: azzeriamo TUTTI gli handler prima di close(), non solo onclose.
@@ -3779,7 +3874,18 @@ function handleVisionToolCall(toolCall){
         // l'immagine ormai consolidata nel contesto.
         dbg('👁 toolCall · scatto in corso (fase 1: prendi tempo)...');
         doSnap(false, (ok)=>{
-          if(ok){
+          // Interrotto mentre scattavamo: il server ha annullato la chiamata → niente risposta
+          if(id!==undefined && id!==null && cancelledToolIds.has(id)){
+            lastVisionSnapAt = 0;
+            sendVisionToolResponse(id, name, null); // non invia nulla: registra solo nel log
+            return;
+          }
+          if(ok && snapDescribeNow){
+            // Interruttore "Descrivi subito dopo lo scatto": un passaggio solo.
+            // La foto è appena partita sullo stesso canale, prima di questa risposta.
+            lastVisionSnapAt = 0; // già descritta: la prossima richiesta scatta una foto nuova
+            sendVisionToolResponse(id, name, {vision_available:true, captured:true, note:'Foto scattata e inviata subito prima di questa risposta. Descrivi ORA, in breve e restando nel personaggio, SOLO ciò che è realmente presente nell\'immagine. Se non è nitida o non distingui bene qualcosa, dillo con sincerità senza inventare.'});
+          } else if(ok){
             lastVisionSnapAt = Date.now();
             sendVisionToolResponse(id, name, {vision_available:true, captured:true, note:'Foto scattata. Di\' SOLO una brevissima frase d\'attesa nel tuo personaggio (es. "aspetta che guardo bene...") e NON descrivere ancora nulla: l\'immagine sarà pronta tra un istante. Descriverai quando l\'utente te lo richiederà.'});
           } else {
@@ -3798,6 +3904,12 @@ function handleVisionToolCall(toolCall){
 
 function sendVisionToolResponse(id, name, responseObj){
   try{
+    if(id!==undefined && id!==null && cancelledToolIds.has(id)){
+      cancelledToolIds.delete(id);
+      dbg('🚫 toolResponse non inviata: la chiamata '+name+' era stata annullata (interruzione)');
+      return;
+    }
+    if(!responseObj) return;
     if(!ws||ws.readyState!==WebSocket.OPEN){ dbg('❌ toolResponse non inviata: ws chiuso'); return; }
     const fr={ name:name, response:responseObj };
     if(id!==undefined && id!==null) fr.id=id; // alcuni modelli non forniscono id
@@ -4156,6 +4268,7 @@ function exportBackup(){
     // Modalità cattura video (continuous | voice)
     try{const v=localStorage.getItem(LS_VID_MODE); if(v) backup.data.vidMode=v;}catch(e){}
     try{const v=localStorage.getItem(LS_SNAP_PHRASES); if(v) backup.data.snapPhrases=v;}catch(e){} // STEP 7
+    try{const v=localStorage.getItem(LS_SNAP_DESCRIBE_NOW); if(v!==null) backup.data.snapDescribeNow=(v==='1');}catch(e){}
     try{const v=localStorage.getItem(LS_FACES); if(v) backup.data.facePhotos=JSON.parse(v);}catch(e){} // Riconoscimento persone
     // API key SOLO se richiesto esplicitamente
     if(includeKey){
@@ -4281,6 +4394,15 @@ function importBackup(inp){
           SNAP_PHRASES = parseSnapPhrases(d.snapPhrases);
           const inSP = document.getElementById('inSnapPhrases'); if(inSP) inSP.value = d.snapPhrases;
           imported.push('frasi trigger foto');
+        }catch(e){}
+      }
+      // Interruttore "Descrivi subito dopo lo scatto"
+      if(typeof d.snapDescribeNow === 'boolean'){
+        try{
+          localStorage.setItem(LS_SNAP_DESCRIBE_NOW, d.snapDescribeNow?'1':'0');
+          snapDescribeNow = d.snapDescribeNow;
+          updSnapNowUI();
+          imported.push('descrizione dopo lo scatto');
         }catch(e){}
       }
       // API key (solo se presente nel backup)
@@ -4732,16 +4854,17 @@ function renderCost(){
   // Output mostrato = totale confermato (tok.ao) + stima del turno in corso (aoEstimateTurn).
   // Quando arriva usageMetadata, aoEstimateTurn viene azzerato (vedi onMsg).
   const aoDisplay = tok.ao + (tok.aoEstimateTurn||0);
-  const aI=(tok.ai/1e6)*P.ai*EUR, aO=(aoDisplay/1e6)*P.ao*EUR;
-  const tot=aI+aO, fmt=v=>v<.0001?'<€0.0001':'€'+v.toFixed(4);
+  const aI=(tok.ai/1e6)*P.ai*EUR, aO=(aoDisplay/1e6)*P.ao*EUR, aT=((tok.th||0)/1e6)*(P.th||0)*EUR;
+  const tot=aI+aO+aT, fmt=v=>v<.0001?'<€0.0001':'€'+v.toFixed(4);
   const estimating = (tok.aoEstimateTurn||0)>0;
   document.getElementById('costBox').innerHTML=
     '🎤 Token IN:  '+tok.ai.toLocaleString()+' → '+fmt(aI)+'<br>'+
     '🔊 Token OUT: '+aoDisplay.toLocaleString()+(estimating?' (stima…)':'')+' → '+fmt(aO)+'<br>'+
+    (tok.th ? '🧠 Token ragionamento: '+tok.th.toLocaleString()+' → '+fmt(aT)+'<br>' : '')+
     '<div style="font-size:.6rem;color:var(--muted);margin-top:4px">Cumulativi sulla sessione · IN: contesto attivo · OUT: somma di tutti i turni</div>'+
     '<div class="costtot">💶 TOTALE STIMATO: '+fmt(tot)+'</div>';
 }
-function resetCost(){tok={ai:0,ao:0,aoEstimateTurn:0};document.getElementById('costBox').innerHTML='<span style="color:var(--muted)">Azzerato.</span>';}
+function resetCost(){tok={ai:0,ao:0,th:0,aoEstimateTurn:0};document.getElementById('costBox').innerHTML='<span style="color:var(--muted)">Azzerato.</span>';}
 
 // ═══════════════════════════════════════════════════════════════
 // REC
