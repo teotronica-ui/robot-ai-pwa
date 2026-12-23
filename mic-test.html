@@ -31,8 +31,11 @@
     .vu-segs{display:flex;height:100%;gap:2px;padding:4px}
     .vu-seg{flex:1;border-radius:2px;background:#13203a;transition:background .04s}
     .thr{position:absolute;top:0;bottom:0;width:2px;background:var(--red);box-shadow:0 0 6px var(--red);z-index:3}
+    .nfl{position:absolute;top:0;bottom:0;width:2px;background:#9fb3c8;opacity:.55;pointer-events:none;z-index:2}
     .vu-top{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:6px;font-family:var(--mono);font-size:.62rem;color:var(--muted)}
-    .vu-val{color:var(--green);font-size:.8rem}
+    .vu-val{color:var(--green);font-size:.95rem;white-space:nowrap}
+    .vu-val.y{color:var(--yellow)} .vu-val.r{color:var(--red)}
+    .vu-leg{font-family:var(--mono);font-size:.56rem;color:var(--muted);margin-top:5px;letter-spacing:.5px}
 
     /* Slider — stesso stile app */
     .sg{margin-top:13px}
@@ -100,15 +103,18 @@
 <div class="card">
   <div class="vu-top">
     <span id="vuMode">MODALITÀ: —</span>
-    <span><button id="btnZero" onclick="calibrateNoise()" style="font-family:var(--mono);font-size:.55rem;padding:5px 9px;background:#0a1322;border:1px solid var(--bord);border-radius:7px;color:var(--muted);cursor:pointer;letter-spacing:1px;margin-right:8px">LIV.ZERO</button><span class="vu-val" id="vuVal">0%</span></span>
+    <span><button id="btnZero" onclick="calibrateNoise()" style="font-family:var(--mono);font-size:.55rem;padding:5px 9px;background:#0a1322;border:1px solid var(--bord);border-radius:7px;color:var(--muted);cursor:pointer;letter-spacing:1px;margin-right:8px">LIV.ZERO</button><span class="vu-val" id="vuVal">-∞ dB</span></span>
   </div>
   <div class="vu-wrap">
     <div class="vu-segs" id="vuSegs"></div>
+    <div class="nfl" id="nflLine" style="left:0"></div>
     <div class="thr" id="thrLine" style="left:0"></div>
   </div>
+  <div class="vu-leg">livello in dB (−60 dB = vuoto · 0 dB = massimo) · linea grigia = rumore di fondo · linea rossa = soglia VAD manuale</div>
   <div class="stat" id="stat">
     <span class="dot" id="dMic"></span><b id="micName">Microfono spento</b><br>
-    <span id="srInfo">—</span>
+    <span id="srInfo">—</span><br>
+    <span id="lvlInfo">—</span>
   </div>
 </div>
 
@@ -139,9 +145,10 @@
   </div>
 
   <div class="sg">
-    <div class="sh"><span class="l">Soglia VAD</span><span class="v" id="vThr">200</span></div>
-    <input type="range" id="rThr" min="100" max="6000" step="100" value="200" oninput="oThr(this.value)">
-    <div class="sticks"><span>100</span><span>3000</span><span>6000</span></div>
+    <div class="sh"><span class="l">Soglia VAD Manuale</span><span class="v" id="vThr">-40 dB</span></div>
+    <input type="range" id="rThr" min="-60" max="-10" step="1" value="-40" oninput="oThr(this.value)">
+    <div class="sticks"><span>-60 dB</span><span>-35</span><span>-10 dB</span></div>
+    <div class="tsub" style="margin-top:4px">Serve solo se nell'app usi il VAD Manuale: la voce deve superare la linea rossa. Con il VAD automatico (normale) è solo un riferimento.</div>
   </div>
 
   <div class="trow" style="margin-top:13px">
@@ -176,17 +183,28 @@ class PCM16Processor extends AudioWorkletProcessor {
     super();
     this._active = true;
     this._gainValue = 1.0;
-    this._inSR = sampleRate;
-    this._outSR = 16000;
-    this._ratio = this._inSR / this._outSR;
-    this._phase = 0;
+    // sampleRate è disponibile come globale dentro AudioWorkletGlobalScope
+    this._inSR = sampleRate;             // tipicamente 48000
+    this._outSR = 16000;                 // Gemini nativo
+    this._ratio = this._inSR / this._outSR; // es. 3.0
+    this._phase = 0;                     // accumulo subsample per linear-interp
+    // Buffer di output: ~40ms a 16kHz = 640 sample
     this._chunkSize = 640;
     this._outBuf = new Int16Array(this._chunkSize);
     this._outIdx = 0;
     this.port.onmessage = (e) => {
       if (e.data.cmd === 'stop')  this._active = false;
       if (e.data.cmd === 'gain')  this._gainValue = e.data.value;
+      if (e.data.cmd === 'flush') this._flush();
     };
+  }
+  _flush(){
+    if(this._outIdx > 0){
+      const out = this._outBuf.slice(0, this._outIdx);
+      this.port.postMessage(out.buffer, [out.buffer]);
+      this._outBuf = new Int16Array(this._chunkSize);
+      this._outIdx = 0;
+    }
   }
   process(inputs) {
     if (!this._active) return false;
@@ -194,14 +212,18 @@ class PCM16Processor extends AudioWorkletProcessor {
     if (!ch) return true;
     const inLen = ch.length;
     const g = this._gainValue;
+    // Linear interpolation downsampling
+    // Avanza _phase di 1 ogni sample 16k, leggendo nel buffer 48k
     while(this._phase < inLen){
       const i = Math.floor(this._phase);
       const frac = this._phase - i;
       const i2 = Math.min(i+1, inLen-1);
+      // Sample interpolato con gain
       let s = (ch[i] * (1-frac) + ch[i2] * frac) * g;
       if(s > 1) s = 1; else if(s < -1) s = -1;
       this._outBuf[this._outIdx++] = s < 0 ? s * 0x8000 : s * 0x7FFF;
       if(this._outIdx >= this._chunkSize){
+        // Trasferisci ownership del buffer al main thread
         const out = this._outBuf;
         this.port.postMessage(out.buffer, [out.buffer]);
         this._outBuf = new Int16Array(this._chunkSize);
@@ -209,17 +231,20 @@ class PCM16Processor extends AudioWorkletProcessor {
       }
       this._phase += this._ratio;
     }
-    this._phase -= inLen;
+    this._phase -= inLen; // continua dal punto giusto al prossimo frame
     return true;
   }
 }
-registerProcessor('pcm16-processor', PCM16Processor);
+// try/catch: se il modulo viene ricaricato sullo stesso AudioContext (riconnessione)
+// la registrazione esiste già e non deve bloccare il caricamento.
+try{ registerProcessor('pcm16-processor', PCM16Processor); }catch(e){}
 `;
 
 // ─── stesse chiavi/valori dell'app per coerenza ──────────────────────────
 const LS_SYS_DSP='gemini_sys_dsp';     // CONDIVISA con l'app: stesso default DSP
 const LS_MIC_ID='gemini_mic_id';       // CONDIVISA: stesso microfono preferito
-const LS_GAIN='mictest_gain', LS_THR='mictest_thr', LS_MON='mictest_mon', LS_MODE='mictest_mode';
+// soglia ora in dB: chiave nuova, la vecchia (scala 100-6000) viene eliminata all'avvio
+const LS_GAIN='mictest_gain', LS_THR='mictest_thr_db', LS_MON='mictest_mon', LS_MODE='mictest_mode';
 const OUT_SR_GEMINI=16000;
 
 let sysAudioDSP=(()=>{ try{return localStorage.getItem(LS_SYS_DSP)!=='0';}catch{return true;} })();
@@ -238,9 +263,25 @@ let monitorGain=null;     // GainNode finale verso le casse (volume monitor)
 // Modalità Gemini: ricostruiamo i PCM 16k del worklet in un buffer e li riproduciamo
 let geminiPlayhead=0;     // schedulazione continua a 16k
 const VU_SEGS=36;         // IDENTICO all'app (N_SEGS=36)
-// Noise floor (LIV.ZERO) — stessa logica dell'app
-let vuNoiseFloor=0;
-let vuCalibActive=false, vuCalibFrames=0, vuCalibMax=0;
+// ═══ V-METER IN dB — IDENTICO all'app del robot (22/12/2026) ═══
+// Livello RMS reale (dBFS) letto su un ramo separato con passa-alto 90 Hz,
+// guadagno incluso; scala lineare da vuFloorDb (0%) a 0 dBFS (100%);
+// sale subito e scende di VU_DECAY_DB_S dB al secondo.
+const VU_FLOOR_DEFAULT=-60;
+const VU_DECAY_DB_S=130;
+let vuFloorDb=VU_FLOOR_DEFAULT;     // dB = 0% della barra (LIV.ZERO lo sposta)
+let vuLevelDb=-100, vuLastT=0, vuTimeBuf=null;
+let vuCalibActive=false, vuCalibFrames=0, vuCalibMax=-200;
+let lvlInfoT=0, lastPeakDb=-100;
+// Stima del rumore di fondo (linea grigia): stessa formula dell'app.
+// Scende in fretta quando l'ambiente si calma, sale piano (la voce non la gonfia).
+let bgNoiseDb=-60;
+function updateNoiseEstimate(db){
+  if(db < bgNoiseDb) bgNoiseDb += (db - bgNoiseDb) * 0.05;
+  else               bgNoiseDb += (db - bgNoiseDb) * 0.0025;
+  if(bgNoiseDb < -90) bgNoiseDb = -90;
+  if(bgNoiseDb > -20) bgNoiseDb = -20;
+}
 
 // ─── COSTRUZIONE SEGMENTI VU (look app) ──────────────────────────────────
 (function buildVu(){
@@ -268,7 +309,7 @@ function oGain(v){
   if(micGain) micGain.gain.value = parseInt(v)/100;
 }
 function oThr(v){
-  document.getElementById('vThr').textContent=v;
+  document.getElementById('vThr').textContent=v+' dB';
   try{localStorage.setItem(LS_THR,v);}catch{}
   // La posizione della linea soglia è ricalcolata in drawVU (stessa formula app)
 }
@@ -280,7 +321,7 @@ function oMon(v){
 // LIV.ZERO — misura il rumore di fondo ~1.5s (90 frame), IDENTICO all'app.
 function calibrateNoise(){
   if(!running){ toast('Avvia prima il monitor'); return; }
-  vuCalibActive=true; vuCalibFrames=90; vuCalibMax=0;
+  vuCalibActive=true; vuCalibFrames=90; vuCalibMax=-200;
   const btn=document.getElementById('btnZero');
   if(btn){ btn.textContent='⏳ ...'; btn.style.borderColor='var(--yellow)'; btn.style.color='var(--yellow)'; }
   toast('🎤 Misuro il silenzio...');
@@ -364,7 +405,7 @@ async function toggleMonitor(){
 
 async function startMonitor(){
   const devId=document.getElementById('selMic').value||'';
-  vuNoiseFloor=0; vuCalibActive=false; // reset calibrazione a ogni avvio (come app al cambio mic)
+  vuFloorDb=VU_FLOOR_DEFAULT; vuCalibActive=false; vuLevelDb=-100; vuLastT=0; bgNoiseDb=-60; // reset a ogni avvio (come app al cambio mic)
   // 1) Acquisisci microfono con gli stessi constraint dell'app
   micStream = await navigator.mediaDevices.getUserMedia(micAudioConstraints(devId));
   // dopo il permesso, ripopola le etichette dei microfoni
@@ -394,10 +435,12 @@ async function startMonitor(){
   // guadagno comanda SEMPRE lo stesso nodo, in entrambe le modalità. Il cambio
   // modalità tocca solo ciò che sta a valle del guadagno (vedi applyMode).
   srcNode = actx.createMediaStreamSource(micStream);
-  // Analyser sul segnale GREZZO (come l'app): drawVU applica poi il guadagno via software.
-  analyser = actx.createAnalyser();
-  analyser.fftSize=512; analyser.smoothingTimeConstant=0.3;
-  srcNode.connect(analyser);
+  // Ramo di MISURA (come l'app): segnale grezzo → passa-alto 90 Hz → analyser.
+  // Il guadagno viene sommato in dB via software, come fa l'app.
+  const hp = actx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=90;
+  analyser = actx.createAnalyser(); analyser.fftSize=1024;
+  srcNode.connect(hp); hp.connect(analyser);
+  vuTimeBuf = new Float32Array(analyser.fftSize);
   // GUADAGNO — unico nodo, persistente, comandato da oGain in tempo reale.
   micGain = actx.createGain();
   micGain.gain.value = parseInt(document.getElementById('rGain').value)/100;
@@ -484,8 +527,8 @@ function stopMonitor(){
   btn.textContent='▶ AVVIA MONITOR'; btn.classList.remove('live');
   dot('dMic','');
   document.getElementById('micName').textContent='Microfono spento';
-  drawVU(0);
-  document.getElementById('vuVal').textContent='0%';
+  vuLevelDb=-100; drawVU(-100,-100);
+  document.getElementById('lvlInfo').textContent='—';
 }
 
 async function restart(){
@@ -494,71 +537,76 @@ async function restart(){
   if(wasRunning) await startMonitor();
 }
 
-// ─── LOOP VU — stessa misura dell'app (peak 80–8000 Hz, boost 0.55) ────────
+// ─── LOOP VU — stessa misura dell'app (RMS in dBFS + guadagno, ritorno 130 dB/s) ──
 function startVuLoop(){
   (function tick(){
     rafId=requestAnimationFrame(tick);
-    if(!analyser||!actx||actx.state!=='running') return;
-    const d=new Uint8Array(analyser.frequencyBinCount);
-    analyser.getByteFrequencyData(d);
-    const binHz=actx.sampleRate/analyser.fftSize;
-    const lo=Math.floor(80/binHz), hi=Math.min(Math.floor(8000/binHz), d.length-1);
-    let peak=0;
-    for(let i=lo;i<=hi;i++){ if(d[i]>peak) peak=d[i]; }
-    const boosted=Math.min(255, Math.pow(peak/255,0.55)*255);
-    // Calibrazione LIV.ZERO: accumula il massimo per 90 frame (IDENTICO all'app)
+    if(!analyser||!actx||actx.state!=='running'||!vuTimeBuf) return;
+    analyser.getFloatTimeDomainData(vuTimeBuf);
+    let sum=0, pk=0;
+    for(let i=0;i<vuTimeBuf.length;i++){ const x=vuTimeBuf[i]; sum+=x*x; const a=x<0?-x:x; if(a>pk) pk=a; }
+    const gainDb=20*Math.log10(Math.max(1e-6, parseInt(document.getElementById('rGain').value)/100));
+    const rawDb=10*Math.log10(sum/vuTimeBuf.length + 1e-12) + gainDb;   // RMS in dBFS
+    const pkDb=20*Math.log10(pk + 1e-9) + gainDb;
+    const tNow=performance.now(), dt=vuLastT?Math.min(0.2,(tNow-vuLastT)/1000):0; vuLastT=tNow;
+    vuLevelDb = rawDb>vuLevelDb ? rawDb : Math.max(rawDb, vuLevelDb - VU_DECAY_DB_S*dt);
+    lastPeakDb = Math.max(pkDb, lastPeakDb - VU_DECAY_DB_S*dt);
+    // LIV.ZERO: misura il rumore ~1,5 s e porta lo 0% della barra 3 dB sopra (IDENTICO all'app)
     if(vuCalibActive){
-      vuCalibMax=Math.max(vuCalibMax, boosted);
+      vuCalibMax=Math.max(vuCalibMax, rawDb);
       vuCalibFrames--;
       if(vuCalibFrames<=0){
-        vuNoiseFloor=vuCalibMax;
+        vuFloorDb=Math.max(-80, Math.min(-25, Math.round(vuCalibMax+3)));
         vuCalibActive=false;
         const btn=document.getElementById('btnZero');
         if(btn){ btn.textContent='LIV.ZERO'; btn.style.borderColor='var(--bord)'; btn.style.color='var(--muted)'; }
-        toast('✅ Livello zero: '+Math.round(vuNoiseFloor));
+        toast('✅ Livello zero: '+vuFloorDb+' dB (rumore '+Math.round(vuCalibMax)+' dB)');
       }
     }
-    drawVU(boosted);
+    updateNoiseEstimate(rawDb);
+    drawVU(vuLevelDb, pkDb);
+    if(tNow-lvlInfoT>250){
+      lvlInfoT=tNow;
+      document.getElementById('lvlInfo').innerHTML='Rumore di fondo <b>'+Math.round(bgNoiseDb)+' dB</b> · picco <b>'+Math.round(lastPeakDb)+' dB</b> · zero barra '+vuFloorDb+' dB';
+    }
   })();
 }
 
-// drawVU — COPIA ESATTA della formula dell'app del robot:
-// livello grezzo → meno noise floor → PER GUADAGNO → normalizzato.
-// Per questo, abbassando il guadagno la barra non arriva più a fondoscala,
-// esattamente come nell'app. Anche la soglia è posizionata con la stessa formula.
-function drawVU(level){
-  const corrected = Math.max(0, level - vuNoiseFloor);
-  const gainDisplay = parseInt(document.getElementById('rGain').value) / 100;
-  const withGain = Math.min(255, corrected * gainDisplay);
-  const scale = Math.max(1, 255 - vuNoiseFloor);
-  const pct = Math.min(1, withGain / scale);
-  const lit = Math.round(pct*VU_SEGS);
-  // Soglia VAD sulla stessa scala dell'app (boost 0.55 su thr/6000)
-  const thrRaw = parseInt(document.getElementById('rThr').value);
-  const thrPct = Math.min(1, Math.pow((thrRaw/6000), 0.55));
-  document.getElementById('thrLine').style.left = (thrPct*100)+'%';
+// drawVU — STESSA formula e stessi colori dell'app del robot:
+// 0% = vuFloorDb, 100% = 0 dBFS; verde fino a −18 dB, giallo fino a −6, rosso sopra.
+function drawVU(levelDb, peakDb){
+  const span=Math.max(1, -vuFloorDb);
+  const toPct=db=>Math.max(0, Math.min(1, (db - vuFloorDb)/span));
+  const pct=toPct(levelDb);
+  const lit=Math.round(pct*VU_SEGS);
+  document.getElementById('thrLine').style.left=(toPct(parseFloat(document.getElementById('rThr').value)||-40)*100)+'%';
+  document.getElementById('nflLine').style.left=(running?toPct(bgNoiseDb)*100:0)+'%';
   const segs=document.getElementById('vuSegs').children;
   for(let i=0;i<segs.length;i++){
     if(i<lit){
-      const p=(i+1)/VU_SEGS;
-      segs[i].style.background = p<0.6 ? 'var(--green)' : (p<0.85 ? 'var(--yellow)' : 'var(--red)');
+      const segDb=vuFloorDb+span*(i+1)/VU_SEGS;
+      segs[i].style.background = segDb<=-18 ? 'var(--green)' : (segDb<=-6 ? 'var(--yellow)' : 'var(--red)');
     }else{
       segs[i].style.background='#13203a';
     }
   }
-  document.getElementById('vuVal').textContent=Math.round(pct*100)+'%';
+  const el=document.getElementById('vuVal');
+  el.textContent=(levelDb<=-99?'-∞':Math.round(levelDb))+' dB';
+  el.className='vu-val'+(peakDb>-1?' r':levelDb>-12?' y':'');
 }
 
 // ─── INIT: ripristina valori salvati ───────────────────────────────────────
 (function init(){
   try{
     const g=localStorage.getItem(LS_GAIN); if(g!==null){ document.getElementById('rGain').value=g; }
-    const th=localStorage.getItem(LS_THR); if(th!==null){ document.getElementById('rThr').value=th; }
+    const th=parseFloat(localStorage.getItem(LS_THR)); if(th>=-60 && th<=-10){ document.getElementById('rThr').value=String(th); }
+    localStorage.removeItem('mictest_thr'); // vecchia soglia (scala 100-6000), non più valida
     const mo=localStorage.getItem(LS_MON); if(mo!==null){ document.getElementById('rMon').value=mo; }
   }catch{}
   document.getElementById('chkSysDsp').checked = sysAudioDSP;
   document.getElementById('vGain').textContent=document.getElementById('rGain').value+'%';
-  document.getElementById('vThr').textContent=document.getElementById('rThr').value;
+  document.getElementById('vThr').textContent=document.getElementById('rThr').value+' dB';
+  drawVU(-100,-100);
   setMode(listenMode);
   // elenco microfoni (etichette complete solo dopo permesso, ma proviamo subito)
   refreshMics();
