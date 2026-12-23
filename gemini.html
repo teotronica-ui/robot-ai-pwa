@@ -372,13 +372,13 @@
     <input type="text" id="inSnapPhrases" oninput="updateSnapPhrases(this.value)" placeholder="cosa vedi, cosa stai guardando" autocomplete="off">
     <div style="font-size:.58rem;color:var(--muted);margin-top:3px;font-family:var(--mono)">Foto + descrizione immediata appena una frase compare nella trascrizione · cooldown 3s anti-doppio scatto</div>
   </div>
-  <!-- Interruttore descrizione immediata dopo lo scatto (solo Manuale / A comando vocale) -->
-  <div class="trow" id="pSnapNow" style="margin-top:7px;display:none">
+  <!-- Foto allegata alla risposta dello strumento (solo Manuale / A comando vocale) -->
+  <div class="trow" id="pSnapInline" style="margin-top:7px;display:none">
     <div>
-      <div class="tlbl">📸 Descrivi subito dopo lo scatto</div>
-      <div class="tsub">Spento: il robot dice una frase d'attesa e descrive quando glielo richiedono · Acceso: descrive appena la foto è pronta (da provare su Gemini Live 1) · vale subito</div>
+      <div class="tlbl">📸 Foto allegata alla risposta</div>
+      <div class="tsub">Acceso (consigliato): la foto arriva insieme alla risposta e il robot descrive subito ciò che vede · Spento: metodo precedente (frase d'attesa, descrive alla richiesta dopo) · vale subito</div>
     </div>
-    <label class="tsw"><input type="checkbox" id="chkSnapNow" onchange="setSnapDescribeNow(this.checked)"><span class="ts"></span></label>
+    <label class="tsw"><input type="checkbox" id="chkSnapInline" onchange="setSnapInline(this.checked)"><span class="ts"></span></label>
   </div>
   <!-- Frequenza di campionamento video: tradeoff reattività ↔ token consumati.
        1 fps = max consentito da Gemini (~263 tok/sec); 0.2 fps = 1 frame ogni 5 sec (~52 tok/sec). -->
@@ -1237,26 +1237,36 @@ const VISION_TOOL_DECL = {
 // entro questa finestra un nuovo toolCall è trattato come "descrivi", non "scatta".
 let lastVisionSnapAt = 0;
 const VISION_REDESCRIBE_WINDOW_MS = 30000;
-// Interruttore "Descrivi subito dopo lo scatto" (23/12/2026, spento di serie).
-// Spento = flusso in due tempi qui sopra. Acceso = dopo lo scatto la risposta allo
-// strumento chiede di descrivere subito (su Live 1 con BLOCKING il robot aspetta già
-// la foto). Cambia solo la risposta allo strumento: vale subito, senza riconnettere.
+// ═══ FOTO ALLEGATA ALLA RISPOSTA DELLO STRUMENTO (23/12/2026) ═══
+// Perché: una foto mandata come fotogramma video (realtimeInput.video) entra nel contesto
+// del modello solo al turno SUCCESSIVO dell'utente (riferimento API: il turno include
+// "tutto il video dall'ultimo turno"). La risposta allo strumento non è un turno
+// dell'utente → il robot descriveva sempre la foto della richiesta precedente.
+// Soluzione: la foto va DENTRO la toolResponse (functionResponses[].parts[].inlineData,
+// le "risposte multimodali" dei modelli Gemini 3+): il modello la vede subito.
+// Verificato da terzi su 3.8 Live e 3.1 Flash Live; per Live 1 non ancora documentato →
+// protezione: se Gemini chiude la connessione entro 8 s dall'invio, l'app torna al
+// metodo precedente (fino a ricarica pagina) e si ricollega da sola.
 // Conta solo nelle modalità Manuale e A comando vocale (in Continuo e Voce il robot
-// vede già in tempo reale e descrive subito).
-const LS_SNAP_DESCRIBE_NOW='gemini_snap_describe_now';
-let snapDescribeNow=(()=>{ try{ return localStorage.getItem(LS_SNAP_DESCRIBE_NOW)==='1'; }catch{ return false; } })();
-function setSnapDescribeNow(on){
-  snapDescribeNow=!!on;
-  try{ localStorage.setItem(LS_SNAP_DESCRIBE_NOW, snapDescribeNow?'1':'0'); }catch{}
+// vede già in tempo reale).
+const LS_SNAP_INLINE='gemini_snap_inline';
+let snapInline=(()=>{ try{ return localStorage.getItem(LS_SNAP_INLINE)!=='0'; }catch{ return true; } })();
+try{ localStorage.removeItem('gemini_snap_describe_now'); }catch{} // interruttore di prova sostituito da questo
+const VISION_INLINE_FAIL_WINDOW_MS=8000;
+let visionInlineSentAt=0;        // invio dell'ultima risposta con foto allegata (per la protezione)
+let visionInlineDisabled=false;  // true dopo un rifiuto: metodo precedente fino a ricarica pagina
+function setSnapInline(on){
+  snapInline=!!on;
+  try{ localStorage.setItem(LS_SNAP_INLINE, snapInline?'1':'0'); }catch{}
   lastVisionSnapAt=0;
-  dbg('📸 Dopo lo scatto: '+(snapDescribeNow?'descrive subito':'frase d\'attesa, descrive alla richiesta'));
-  toast(snapDescribeNow?'📸 Descrive subito dopo lo scatto':'📸 Dopo lo scatto: frase d\'attesa');
+  dbg('📸 Foto allegata alla risposta: '+(snapInline?'ATTIVA':'spenta (metodo precedente)'));
+  toast(snapInline?'📸 Foto allegata alla risposta':'📸 Metodo precedente (frase d\'attesa)');
 }
-function updSnapNowUI(){
-  const row=document.getElementById('pSnapNow');
+function updSnapInlineUI(){
+  const row=document.getElementById('pSnapInline');
   if(row) row.style.display=(VIDEO_CAPTURE_MODE==='manual'||VIDEO_CAPTURE_MODE==='keyword')?'':'none';
-  const chk=document.getElementById('chkSnapNow');
-  if(chk) chk.checked=snapDescribeNow;
+  const chk=document.getElementById('chkSnapInline');
+  if(chk) chk.checked=snapInline;
 }
 
 // ═══ GATE VOCE ADATTIVO (modalità 'voice') ═══
@@ -1300,7 +1310,7 @@ function updateVidMode(mode){
   // STEP 7: mostra il campo frasi trigger solo in modalità keyword
   const pp=document.getElementById('pSnapPhrases');
   if(pp) pp.style.display = (VIDEO_CAPTURE_MODE==='keyword') ? 'block' : 'none';
-  updSnapNowUI(); // interruttore 'descrivi subito': solo Manuale / A comando vocale
+  updSnapInlineUI(); // interruttore 'foto allegata': solo Manuale / A comando vocale
   // Gestione transizioni a sessione attiva:
   // - verso 'manual'/'keyword': se c'è uno streaming attivo, fermalo (no auto-frame).
   // - verso 'continuous'/'voice': se cam+WS pronti e non sta già girando, avvialo.
@@ -1491,7 +1501,7 @@ function init(){
   }
   const pSP=document.getElementById('pSnapPhrases');
   if(pSP){ pSP.style.display = (VIDEO_CAPTURE_MODE==='keyword') ? 'block' : 'none'; }
-  updSnapNowUI();
+  updSnapInlineUI();
   // Ripristina interruttore elaborazione audio di sistema
   const chkVfx=document.getElementById('chkVoiceFx');
   if(chkVfx){ chkVfx.checked = voiceFxOn; }
@@ -2311,6 +2321,14 @@ async function conn(){
     ws.onerror=e=>{console.error('[WS]',e);dbg('❌ WS errore');health('err','WS errore');};
     ws.onclose=e=>{
       dbg('🔌 WS chiuso: '+e.code+(e.reason?' '+e.reason:''));
+      // Interruttore foto allegata: chiusura a ridosso dell'invio = probabile rifiuto
+      // → metodo precedente (fotogramma + frase d'attesa) fino a ricarica pagina.
+      if(visionInlineSentAt && (Date.now()-visionInlineSentAt) < VISION_INLINE_FAIL_WINDOW_MS){
+        visionInlineDisabled=true;
+        dbg('⚠️ WS chiuso '+(Date.now()-visionInlineSentAt)+'ms dopo la foto allegata → metodo precedente fino a ricarica pagina');
+        try{ addMsg('⚠️ Gemini ha chiuso la connessione dopo la foto allegata: uso il metodo precedente','sys'); }catch{}
+      }
+      visionInlineSentAt=0;
       // Interruttore riconoscimento persone: chiusura a ridosso dell'invio foto
       // = probabile rifiuto da parte di Gemini → niente foto fino al reload pagina,
       // così la riconnessione automatica riparte SENZA foto e il robot continua a parlare.
@@ -3186,6 +3204,7 @@ function disc(clearHandle=false){
   connected=false; setupReady=false;
   stopKeepAlive();
   cancelledToolIds.clear();
+  visionInlineSentAt=0;
   stopVideoStream(); // ferma streaming video prima di chiudere WS
   clearTimeout(wsTimeoutTimer);
   // FIX BUG CRITICO: azzeriamo TUTTI gli handler prima di close(), non solo onclose.
@@ -3785,12 +3804,15 @@ function pulseVisionIndicator(){
   }, 250);
 }
 
-function doSnap(withNudge, onSent){
+function doSnap(withNudge, onSent, opts){
   // onSent (opzionale): callback chiamato UNA sola volta con (ok, motivo) quando lo
   // scatto è concluso — usato dal function calling per inviare la toolResponse solo
   // dopo che l'immagine è davvero partita. Se non passato, doSnap si comporta come prima.
+  // opts.noFrame: NON manda il fotogramma video; la foto (base64) passa a onSent come 3° argomento
+  // per essere allegata alla risposta dello strumento.
+  const noFrame = !!(opts && opts.noFrame);
   let _sentDone=false;
-  const _fire=(ok,reason)=>{ if(_sentDone)return; _sentDone=true; if(typeof onSent==='function'){ try{onSent(ok,reason);}catch(_){} } };
+  const _fire=(ok,reason,data)=>{ if(_sentDone)return; _sentDone=true; if(typeof onSent==='function'){ try{onSent(ok,reason,data);}catch(_){} } };
   if(!camActive){toast('❌ Attiva prima la cam'); _fire(false,'no_cam'); return;}
   if(!ws||ws.readyState!==WebSocket.OPEN){toast('❌ Connetti prima Gemini'); _fire(false,'no_ws'); return;}
   const v=document.getElementById('camVideo'),c=document.getElementById('camCanvas');
@@ -3807,10 +3829,10 @@ function doSnap(withNudge, onSent){
       const b64 = await blobToBase64(blob);
       // Doc ufficiale: realtimeInput.video per immagini, NON clientContent
       // Mescolare clientContent e realtimeInput non garantisce ordine e causa 1011
-      ws.send(JSON.stringify({realtimeInput:{video:{data:b64,mimeType:'image/jpeg'}}}));
-      // Immagine partita: segnala subito il successo (il function calling invia qui
-      // la toolResponse, così parte SUBITO dopo il frame, sullo stesso socket).
-      _fire(true,'sent');
+      if(!noFrame) ws.send(JSON.stringify({realtimeInput:{video:{data:b64,mimeType:'image/jpeg'}}}));
+      // Immagine pronta: segnala subito il successo (il function calling invia qui
+      // la toolResponse; con noFrame la foto viaggia dentro la risposta).
+      _fire(true,'sent',b64);
       // ═══ STEP 7 — NUDGE POST-FOTO (fix "inventa alla prima richiesta") ═══
       // Problema: quando lo snap parte da comando vocale, il VAD ha già chiuso il turno
       // dell'utente e il modello sta GIÀ rispondendo senza la foto → inventa.
@@ -3826,8 +3848,8 @@ function doSnap(withNudge, onSent){
           dbg('🗨 Nudge visione inviato (realtimeInput.text) → descrizione immediata');
         }catch(e){dbg('❌ nudge visione: '+e.message);}
       }
-      document.getElementById('snapSt').textContent='📸 Inviata — '+new Date().toLocaleTimeString();
-      addMsg('📸 [foto inviata'+(withNudge?' + richiesta descrizione':'')+']','sys'); toast('📸 Foto inviata!');
+      document.getElementById('snapSt').textContent='📸 '+(noFrame?'Allegata alla risposta':'Inviata')+' — '+new Date().toLocaleTimeString();
+      addMsg('📸 [foto '+(noFrame?'allegata alla risposta':'inviata'+(withNudge?' + richiesta descrizione':''))+']','sys'); toast('📸 Foto inviata!');
     }catch(e){dbg('❌ doSnap: '+e.message);toast('❌ Snap: '+e.message); _fire(false,'error');}
   }, 'image/jpeg', .85);
 }
@@ -3869,6 +3891,26 @@ function handleVisionToolCall(toolCall){
           sendVisionToolResponse(id, name, {vision_available:true, note:'L\'immagine che hai richiesto è ora disponibile: descrivi SOLO ciò che è realmente presente in essa, restando nel personaggio. Non scattare di nuovo.'});
           return;
         }
+        // FOTO ALLEGATA (predefinito): scatta e manda la foto DENTRO la risposta allo
+        // strumento → il modello la vede subito e descrive nello stesso turno.
+        if(snapInline && !visionInlineDisabled){
+          dbg('👁 toolCall · scatto, foto allegata alla risposta...');
+          doSnap(false, (ok, reason, b64)=>{
+            lastVisionSnapAt = 0;
+            // Interrotto mentre scattavamo: il server ha annullato la chiamata → niente risposta
+            if(id!==undefined && id!==null && cancelledToolIds.has(id)){
+              sendVisionToolResponse(id, name, null); // non invia nulla: registra solo nel log
+              return;
+            }
+            if(ok && b64){
+              sendVisionToolResponse(id, name, {vision_available:true, captured:true, note:'La foto di ciò che hai davanti in questo momento è allegata a questa risposta. Descrivila ORA, in breve e restando nel personaggio: SOLO ciò che è realmente presente. Se qualcosa non è nitido, dillo con sincerità senza inventare.'},
+                [{inlineData:{mimeType:'image/jpeg', data:b64}}]);
+            } else {
+              sendVisionToolResponse(id, name, {vision_available:false, note:'La visione non è attiva in questo momento. Comunica in modo sincero che ora non hai la visione attiva, senza inventare.'});
+            }
+          }, {noFrame:true});
+          return;
+        }
         // FASE 1 — PRIMA RICHIESTA ("cosa vedi?"): scatta e fai prendere tempo al modello.
         // La descrizione arriverà quando l'utente richiederà (es. "cosa hai visto?"), con
         // l'immagine ormai consolidata nel contesto.
@@ -3880,12 +3922,7 @@ function handleVisionToolCall(toolCall){
             sendVisionToolResponse(id, name, null); // non invia nulla: registra solo nel log
             return;
           }
-          if(ok && snapDescribeNow){
-            // Interruttore "Descrivi subito dopo lo scatto": un passaggio solo.
-            // La foto è appena partita sullo stesso canale, prima di questa risposta.
-            lastVisionSnapAt = 0; // già descritta: la prossima richiesta scatta una foto nuova
-            sendVisionToolResponse(id, name, {vision_available:true, captured:true, note:'Foto scattata e inviata subito prima di questa risposta. Descrivi ORA, in breve e restando nel personaggio, SOLO ciò che è realmente presente nell\'immagine. Se non è nitida o non distingui bene qualcosa, dillo con sincerità senza inventare.'});
-          } else if(ok){
+          if(ok){
             lastVisionSnapAt = Date.now();
             sendVisionToolResponse(id, name, {vision_available:true, captured:true, note:'Foto scattata. Di\' SOLO una brevissima frase d\'attesa nel tuo personaggio (es. "aspetta che guardo bene...") e NON descrivere ancora nulla: l\'immagine sarà pronta tra un istante. Descriverai quando l\'utente te lo richiederà.'});
           } else {
@@ -3902,7 +3939,7 @@ function handleVisionToolCall(toolCall){
   }catch(e){ dbg('❌ handleVisionToolCall: '+e.message); }
 }
 
-function sendVisionToolResponse(id, name, responseObj){
+function sendVisionToolResponse(id, name, responseObj, parts){
   try{
     if(id!==undefined && id!==null && cancelledToolIds.has(id)){
       cancelledToolIds.delete(id);
@@ -3913,8 +3950,11 @@ function sendVisionToolResponse(id, name, responseObj){
     if(!ws||ws.readyState!==WebSocket.OPEN){ dbg('❌ toolResponse non inviata: ws chiuso'); return; }
     const fr={ name:name, response:responseObj };
     if(id!==undefined && id!==null) fr.id=id; // alcuni modelli non forniscono id
-    ws.send(JSON.stringify({toolResponse:{functionResponses:[fr]}}));
-    dbg('📤 toolResponse · '+name+' · '+JSON.stringify(responseObj).slice(0,70));
+    if(parts && parts.length) fr.parts=parts; // foto allegata (risposta multimodale)
+    const json=JSON.stringify({toolResponse:{functionResponses:[fr]}});
+    ws.send(json);
+    if(fr.parts) visionInlineSentAt=Date.now();
+    dbg('📤 toolResponse · '+name+' · '+JSON.stringify(responseObj).slice(0,70)+(fr.parts?' · + foto allegata ('+Math.round(json.length/1024)+' KB)':''));
   }catch(e){ dbg('❌ sendVisionToolResponse: '+e.message); }
 }
 
@@ -4268,7 +4308,7 @@ function exportBackup(){
     // Modalità cattura video (continuous | voice)
     try{const v=localStorage.getItem(LS_VID_MODE); if(v) backup.data.vidMode=v;}catch(e){}
     try{const v=localStorage.getItem(LS_SNAP_PHRASES); if(v) backup.data.snapPhrases=v;}catch(e){} // STEP 7
-    try{const v=localStorage.getItem(LS_SNAP_DESCRIBE_NOW); if(v!==null) backup.data.snapDescribeNow=(v==='1');}catch(e){}
+    try{const v=localStorage.getItem(LS_SNAP_INLINE); if(v!==null) backup.data.snapInline=(v==='1');}catch(e){}
     try{const v=localStorage.getItem(LS_FACES); if(v) backup.data.facePhotos=JSON.parse(v);}catch(e){} // Riconoscimento persone
     // API key SOLO se richiesto esplicitamente
     if(includeKey){
@@ -4396,13 +4436,13 @@ function importBackup(inp){
           imported.push('frasi trigger foto');
         }catch(e){}
       }
-      // Interruttore "Descrivi subito dopo lo scatto"
-      if(typeof d.snapDescribeNow === 'boolean'){
+      // Interruttore "Foto allegata alla risposta"
+      if(typeof d.snapInline === 'boolean'){
         try{
-          localStorage.setItem(LS_SNAP_DESCRIBE_NOW, d.snapDescribeNow?'1':'0');
-          snapDescribeNow = d.snapDescribeNow;
-          updSnapNowUI();
-          imported.push('descrizione dopo lo scatto');
+          localStorage.setItem(LS_SNAP_INLINE, d.snapInline?'1':'0');
+          snapInline = d.snapInline;
+          updSnapInlineUI();
+          imported.push('foto allegata alla risposta');
         }catch(e){}
       }
       // API key (solo se presente nel backup)
