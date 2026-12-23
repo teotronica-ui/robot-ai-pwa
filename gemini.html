@@ -1268,6 +1268,45 @@ function updSnapInlineUI(){
   const chk=document.getElementById('chkSnapInline');
   if(chk) chk.checked=snapInline;
 }
+// ═══ FOTO PIÙ LEGGERA (23/12/2026) ═══
+// Lato lungo al massimo 1024 px e qualità JPEG 0,8: circa metà dei dati della piena
+// risoluzione (1280×720 a 0,85), quindi invio più rapido. Gemini ridimensiona comunque
+// le immagini al suo interno. Vale per tutti gli scatti (strumento visione e SNAP).
+const SNAP_MAX_SIDE = 1024;
+const SNAP_JPEG_QUALITY = 0.8;
+// ═══ TEMPI DELLA FOTO (23/12/2026) ═══
+// Per ogni foto chiesta dal robot scrive in console una riga "⏱ Foto: ..." con:
+// quanto ci mette a essere pronta, quanto pesa, quanto ci mette a partire (rete)
+// e dopo quanto arriva la prima voce del robot. Serve a capire se il ritardo è
+// della rete o di Gemini.
+let photoTiming = null;   // {id, t0, tReady, w, h, kb, tSent, tUploaded}
+let lastSnapInfo = null;  // {w, h, t} dell'ultimo scatto pronto (scritto da doSnap)
+function photoTimingStart(id){ photoTiming = {id:id, t0:performance.now()}; }
+function photoTimingSent(id, jsonLen){
+  const pt = photoTiming;
+  if(!pt || pt.id !== id || pt.tSent) return;
+  pt.tSent = performance.now();
+  pt.kb = Math.round(jsonLen/1024);
+  if(lastSnapInfo){ pt.tReady = lastSnapInfo.t; pt.w = lastSnapInfo.w; pt.h = lastSnapInfo.h; }
+  // Fine invio (circa): il buffer di uscita del WebSocket torna a zero
+  const sock = ws;
+  const iv = setInterval(()=>{
+    if(photoTiming !== pt || !sock || sock.readyState !== WebSocket.OPEN || performance.now()-pt.tSent > 15000){ clearInterval(iv); return; }
+    if(sock.bufferedAmount === 0){ pt.tUploaded = performance.now(); clearInterval(iv); }
+  }, 20);
+}
+function photoTimingFirstAudio(){
+  const pt = photoTiming;
+  if(!pt || !pt.tSent) return;   // con il ragionamento la frase d'attesa può arrivare prima dell'invio
+  photoTiming = null;
+  const now = performance.now();
+  const f = ms => (ms/1000).toFixed(2).replace('.', ',')+' s';
+  dbg('⏱ Foto: pronta in '+(pt.tReady ? f(pt.tReady-pt.t0) : '?')
+    +' ('+(pt.w ? pt.w+'×'+pt.h+', ' : '')+pt.kb+' KB)'
+    +' · invio '+(pt.tUploaded ? 'completato in '+f(pt.tUploaded-pt.tSent) : 'ancora in corso')
+    +' · prima voce ricevuta '+f(now-pt.t0)+' dopo la richiesta ('+f(now-pt.tSent)+' dopo l\'invio)'
+    +' · poi il buffer audio (~'+PRE_BUFFER_MS+' ms)');
+}
 
 // ═══ GATE VOCE ADATTIVO (modalità 'voice') ═══
 // Niente soglia fissa da tarare a mano: il sistema stima in continuo il rumore
@@ -2958,6 +2997,7 @@ function onMsg(e){
     if(sc.modelTurn?.parts){
       sc.modelTurn.parts.forEach(part=>{
         if(part.inlineData?.mimeType?.startsWith('audio/pcm')){
+          if(photoTiming) photoTimingFirstAudio(); // riga "⏱ Foto" alla prima voce dopo la foto
           let bytes, pcm;
           try{
             // ═══ FIX A16 (STEP 6) — decodifica base64 VELOCE ═══
@@ -3108,6 +3148,7 @@ function onMsg(e){
       if(micReleaseFallback){ clearTimeout(micReleaseFallback); micReleaseFallback=null; }
       if(drainWatchdog){ clearTimeout(drainWatchdog); drainWatchdog=null; }
       if(gateTimer){ clearTimeout(gateTimer); gateTimer=null; }
+      photoTiming = null; // risposta interrotta: niente riga tempi
       bargeInLockUntil = Date.now() + 150; // ignora chunk residui in volo per 150ms (sufficiente su WiFi, non taglia nuove risposte)
       finalizeRobot(); // chiude in chat l'eventuale frase robot parziale
       dbg('🛑 Barge-in (interrupted) · flush '+flushed+' source · lock 150ms');
@@ -3205,6 +3246,7 @@ function disc(clearHandle=false){
   stopKeepAlive();
   cancelledToolIds.clear();
   visionInlineSentAt=0;
+  photoTiming=null;
   stopVideoStream(); // ferma streaming video prima di chiudere WS
   clearTimeout(wsTimeoutTimer);
   // FIX BUG CRITICO: azzeriamo TUTTI gli handler prima di close(), non solo onclose.
@@ -3817,16 +3859,21 @@ function doSnap(withNudge, onSent, opts){
   if(!ws||ws.readyState!==WebSocket.OPEN){toast('❌ Connetti prima Gemini'); _fire(false,'no_ws'); return;}
   const v=document.getElementById('camVideo'),c=document.getElementById('camCanvas');
   if(!v||!v.videoWidth||!v.videoHeight){toast('⏳ Cam non ancora pronta'); _fire(false,'not_ready'); return;}
-  c.width=v.videoWidth; c.height=v.videoHeight; c.getContext('2d').drawImage(v,0,0);
+  // Foto più leggera: lato lungo al massimo SNAP_MAX_SIDE px (proporzioni invariate)
+  const snapScale = Math.min(1, SNAP_MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+  const snapW = Math.round(v.videoWidth * snapScale), snapH = Math.round(v.videoHeight * snapScale);
+  c.width = snapW; c.height = snapH;
+  c.getContext('2d').drawImage(v, 0, 0, snapW, snapH);
   const fl=document.getElementById('snapFlash'); fl.classList.add('go'); setTimeout(()=>fl.classList.remove('go'),200);
-  // FIX A16 (STEP 6): encoding asincrono anche qui — lo snap è a PIENA risoluzione
-  // (qualità .85), l'encode sincrono bloccava il main thread ancora più a lungo
+  // FIX A16 (STEP 6): encoding asincrono anche qui — lo snap (fino a 1024 px,
+  // qualità 0,8) con l'encode sincrono bloccava il main thread più a lungo
   // dei frame di streaming. L'invio avviene nel callback, a JPEG pronto.
   c.toBlob(async (blob)=>{
     try{
       if(!blob){toast('❌ Snapshot fallito'); _fire(false,'no_blob'); return;}
       if(!ws||ws.readyState!==WebSocket.OPEN){toast('❌ Connessione persa'); _fire(false,'no_ws'); return;}
       const b64 = await blobToBase64(blob);
+      lastSnapInfo = {w:snapW, h:snapH, t:performance.now()}; // per la riga "⏱ Foto"
       // Doc ufficiale: realtimeInput.video per immagini, NON clientContent
       // Mescolare clientContent e realtimeInput non garantisce ordine e causa 1011
       if(!noFrame) ws.send(JSON.stringify({realtimeInput:{video:{data:b64,mimeType:'image/jpeg'}}}));
@@ -3851,7 +3898,7 @@ function doSnap(withNudge, onSent, opts){
       document.getElementById('snapSt').textContent='📸 '+(noFrame?'Allegata alla risposta':'Inviata')+' — '+new Date().toLocaleTimeString();
       addMsg('📸 [foto '+(noFrame?'allegata alla risposta':'inviata'+(withNudge?' + richiesta descrizione':''))+']','sys'); toast('📸 Foto inviata!');
     }catch(e){dbg('❌ doSnap: '+e.message);toast('❌ Snap: '+e.message); _fire(false,'error');}
-  }, 'image/jpeg', .85);
+  }, 'image/jpeg', SNAP_JPEG_QUALITY);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -3895,6 +3942,7 @@ function handleVisionToolCall(toolCall){
         // strumento → il modello la vede subito e descrive nello stesso turno.
         if(snapInline && !visionInlineDisabled){
           dbg('👁 toolCall · scatto, foto allegata alla risposta...');
+          photoTimingStart(id);
           doSnap(false, (ok, reason, b64)=>{
             lastVisionSnapAt = 0;
             // Interrotto mentre scattavamo: il server ha annullato la chiamata → niente risposta
@@ -3915,6 +3963,7 @@ function handleVisionToolCall(toolCall){
         // La descrizione arriverà quando l'utente richiederà (es. "cosa hai visto?"), con
         // l'immagine ormai consolidata nel contesto.
         dbg('👁 toolCall · scatto in corso (fase 1: prendi tempo)...');
+        photoTimingStart(id);
         doSnap(false, (ok)=>{
           // Interrotto mentre scattavamo: il server ha annullato la chiamata → niente risposta
           if(id!==undefined && id!==null && cancelledToolIds.has(id)){
@@ -3943,6 +3992,7 @@ function sendVisionToolResponse(id, name, responseObj, parts){
   try{
     if(id!==undefined && id!==null && cancelledToolIds.has(id)){
       cancelledToolIds.delete(id);
+      if(photoTiming && photoTiming.id===id) photoTiming=null;
       dbg('🚫 toolResponse non inviata: la chiamata '+name+' era stata annullata (interruzione)');
       return;
     }
@@ -3954,6 +4004,7 @@ function sendVisionToolResponse(id, name, responseObj, parts){
     const json=JSON.stringify({toolResponse:{functionResponses:[fr]}});
     ws.send(json);
     if(fr.parts) visionInlineSentAt=Date.now();
+    photoTimingSent(id, json.length);
     dbg('📤 toolResponse · '+name+' · '+JSON.stringify(responseObj).slice(0,70)+(fr.parts?' · + foto allegata ('+Math.round(json.length/1024)+' KB)':''));
   }catch(e){ dbg('❌ sendVisionToolResponse: '+e.message); }
 }
