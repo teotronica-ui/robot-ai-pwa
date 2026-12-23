@@ -347,7 +347,7 @@
         <option value="environment">🌍 Posteriore (mondo)</option>
         <option value="manual">🎚 Manuale (deviceId)</option>
       </select>
-      <button id="btnCamFlip" onclick="flipCam()" style="padding:6px 10px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:6px;cursor:pointer" title="Inverti frontale/posteriore">🔄</button>
+      <button id="btnCamFlip" onclick="flipCam()" style="padding:6px 10px;background:var(--card);border:1px solid var(--bord);color:var(--text);border-radius:6px;cursor:pointer" title="Inverti frontale/posteriore">🔄</button>
     </div>
     <select id="selCam" onchange="switchCam()" style="margin-top:6px;display:none"></select>
   </div>
@@ -909,7 +909,7 @@ const SS_SESSION_HANDLE='gemini_sess';   // sessionStorage (entro 2h validità G
 const GEMINI_WS_BASE='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage';
 // La doc raccomanda audio a 16kHz nativo. AudioContext su iOS gira a 48kHz,
 // il worklet fa downsampling on-the-fly. MIME sempre 'audio/pcm;rate=16000'.
-const INPUT_SR=16000, OUTPUT_SR=24000;
+const OUTPUT_SR=24000;   // audio in uscita da Gemini (Hz)
 // Costi audio aggiornati a doc Gemini Live (gennaio 2026)
 // Native audio: $3.0/M input, $12.0/M output  
 // Token rate: ~32 TPS audio, ~258 TPS video (preview risoluzione MEDIA)
@@ -925,7 +925,7 @@ const PRICES={
   'gemini-3.8-live':{ai:3.0,ao:12.0}
 };
 // Tassi token (per stima, sovrascritti da usageMetadata quando arriva)
-const TOK_RATE_AUDIO_IN=32, TOK_RATE_AUDIO_OUT=32, TOK_RATE_VIDEO=258;
+const TOK_RATE_AUDIO_OUT=32;
 const EUR=0.92, N_SEGS=36;
 const WS_TIMEOUT_MS   = 15000;
 const RECONNECT_BASE  = 2000;
@@ -983,7 +983,6 @@ const BARGE_PREROLL = 10;     // chunk da 40ms tenuti da parte (400ms) e inviati
 let echoRms = 0.01;           // livello d'eco imparato (resta tra un turno e l'altro)
 let bargeOpen = false, bargeOverSince = 0, bargePreroll = [], robotSpeakStartAt = 0;
 const LS_BARGE_SENS = 'gemini_barge_sens';
-const WS_KEEPALIVE_MS = 30000; // ping cliente per mantenere viva la TCP
 // Attesa rilascio camera tra uno switch e l'altro. iOS è lento a liberare
 // l'hardware camera (~350ms); Android di solito basta meno. Valore scelto a runtime.
 let CAM_RELEASE_MS    = 350;
@@ -1094,8 +1093,7 @@ function updateSysDsp(cb){
   }
 }
 let API_KEY='', activePrompt='Sei un assistente vocale. Rispondi sempre in italiano.', activeVoice='Aoede';
-let localVadLevel=0;
-let ws=null, audioCtx=null, workletNode=null, micStream=null;
+let ws=null, audioCtx=null, workletNode=null;
 let muted=false, connected=false, isRec=false, recChunks=[];
 let lastRxTime=0; // ═══ DIAGNOSTICO: timestamp ultimo messaggio dal server (per heartbeat) ═══
 let audioQ=[], playing=false, analyser=null, silStart=null;
@@ -1305,16 +1303,11 @@ let intentionalMicStop=false; // FIX iPhone: true = stop voluto da disc(), il li
 // (dBFS), scala lineare in dB da vuFloorDb (0%) a 0 dBFS (100%), sale subito e
 // scende lentamente come un VU vero. LIV.ZERO porta lo 0% appena sopra il rumore.
 const VU_FLOOR_DEFAULT=-60;   // dB corrispondenti a 0% della barra
-const VU_DECAY_DB_S=40;       // velocità di ritorno della barra (dB al secondo)
+const VU_DECAY_DB_S=130;      // ritorno della barra in dB/s: da voce a zero in ~0,3 s (come un VU vero)
 let vuFloorDb=VU_FLOOR_DEFAULT;
 let vuLevelDb=-100;           // livello mostrato (gain incluso): usato anche da VAD manuale e gate video
 let vuPeakDb=-100, vuLastT=0, vuTimeBuf=null, vuMeterAnalyser=null;
-let vuDisplayPct=0;   // livello display corrente (0-1), usato dal VAD gate
 let vuCalibActive=false, vuCalibFrames=0, vuCalibMax=0;
-// Chiave localStorage mantenuta per compatibilità coi backup esistenti.
-// Lo slider SOGLIA ZERO è stato rimosso (creava conflitto col VAD gate
-// che usa la stessa vuDisplayPct: alzandola il robot smetteva di sentire).
-const LS_NOISE_GATE='gemini_noise_gate';
 
 function calibrateNoise(){
   // Misura il rumore di fondo per ~1.5 secondi (90 frame a ~60fps)
@@ -1334,8 +1327,6 @@ let ctxWatchdogInterval=null, drainWatchdog=null;
 let turnEndTimer=null; // STEP 4: handle del setTimeout post-turnComplete, per cancellarlo su interrupted
 let setupReady=false;
 let sessionHandle=null; // handle per session resumption (ricevuto da Gemini)
-// keepalive WebSocket (ping cliente)
-let wsKeepaliveInterval=null;
 // VAD manuale (client-side activity detection)
 let manualVadActive=false;       // true = vad gate ha rilevato voce
 let manualVadSilenceStart=null;  // timestamp inizio silenzio (per attendere silenceDurationMs prima di activityEnd)
@@ -1595,11 +1586,9 @@ function buildVU(){
   for(let i=0;i<N_SEGS;i++){const d=document.createElement('div');d.className='seg';vuEl.appendChild(d);}
 }
 function drawVU(levelDb, peakDb){
-  localVadLevel=levelDb;
   const span=Math.max(1, -vuFloorDb);
   const toPct=db=>Math.max(0, Math.min(1, (db - vuFloorDb)/span));
   const pct=toPct(levelDb);
-  vuDisplayPct=pct;
   const lit=Math.round(pct*N_SEGS);
   // Linea rossa = soglia del VAD manuale (in dB), visibile solo in quella modalità
   const thrEl=document.getElementById('thrLine');
@@ -1643,7 +1632,6 @@ function setRobotSpeaking(speaking){
 
   const overlay   = document.getElementById('vuMuteOverlay');
   const badge     = document.getElementById('amuteBadge');
-  const micDot    = document.getElementById('dMic');
 
   if(autoMuteSuspended){
     overlay.classList.add('show');
@@ -1664,7 +1652,6 @@ function setRobotSpeaking(speaking){
         }
       }catch{}
     }
-    vadWasActive=false;
   } else if(speaking && !autoMute){
     // Robot parla ma auto-mute OFF
     overlay.classList.remove('show');
@@ -1793,10 +1780,8 @@ function dbg(msg, forcedCat){
 function dbgErr(msg){dbg(msg, 'err');}
 function dbgWarn(msg){dbg(msg, 'warn');}
 function dbgOk(msg){dbg(msg, 'ok');}
-function dbgWs(msg){dbg(msg, 'ws');}
 function dbgAudio(msg){dbg(msg, 'audio');}
 function dbgVad(msg){dbg(msg, 'vad');}
-function dbgVideo(msg){dbg(msg, 'video');}
 
 function dbgRenderLine(ts, cat, msg){
   if(dbgActiveFilter !== 'all' && dbgActiveFilter !== cat) return;
@@ -2028,7 +2013,7 @@ async function startVuMonitor(forceDeviceId){
       const gainDb=20*Math.log10(Math.max(1e-6, parseInt(document.getElementById('rGain').value)/100));
       const rawDb=10*Math.log10(sum/vuTimeBuf.length + 1e-12) + gainDb;   // RMS in dBFS
       const pkDb=20*Math.log10(pk + 1e-9) + gainDb;
-      // sale subito, scende di VU_DECAY_DB_S dB al secondo (lettura stabile, non nervosa)
+      // sale subito, scende di VU_DECAY_DB_S dB al secondo (veloce ma senza sfarfallio tra le sillabe)
       const tNow=performance.now(), dt=vuLastT?Math.min(0.2,(tNow-vuLastT)/1000):0; vuLastT=tNow;
       vuLevelDb = rawDb>vuLevelDb ? rawDb : Math.max(rawDb, vuLevelDb - VU_DECAY_DB_S*dt);
       vuPeakDb = pkDb;
@@ -2039,7 +2024,6 @@ async function startVuMonitor(forceDeviceId){
         if(vuCalibFrames<=0){
           vuFloorDb=Math.max(-80, Math.min(-25, Math.round(vuCalibMax+3)));
           vuCalibActive=false;
-          vadWasActive=false; vadSilenceFrames=0;
           const btn=document.getElementById('btnZero');
           if(btn){btn.textContent='LIV.ZERO';btn.style.borderColor='var(--bord)';btn.style.color='var(--muted)';}
           dbg('🎤 Livello zero: barra da '+vuFloorDb+' dB (rumore misurato '+Math.round(vuCalibMax)+' dB)');
@@ -2177,7 +2161,6 @@ async function conn(){
     if(!sharedMicStream||sharedMicStream.getAudioTracks()[0]?.readyState!=='live'){
       dbg('🎤 Avvio mic...');await startVuMonitor();
     }
-    micStream=sharedMicStream;
     audioCtx=vuCtx; analyser=vuAnalyser;
     if(analyser)analyser.smoothingTimeConstant=0.15;
     if(audioCtx.state==='suspended'){try{await audioCtx.resume();}catch(e){}}
@@ -2242,8 +2225,8 @@ async function conn(){
     ws.onopen=()=>{
       dbg('🔗 WS aperto — invio setup'+(sessionHandle?' (resumption)':'')+'...');
       sendSetup();
-      // Avvia keep-alive: piccolo ping ogni 30s per evitare idle timeout dei firewall
-      startWsKeepalive();
+      // Nessun keep-alive applicativo: un {realtimeInput:{}} vuoto chiuderebbe il turno
+      // dell'utente. Il WebSocket resta vivo con i PING/PONG gestiti dal browser.
       // Tieni lo schermo attivo finché la sessione vive (essenziale su Android)
       acquireWakeLock();
     };
@@ -2261,7 +2244,6 @@ async function conn(){
       }
       faceSeedSentAt=0;
       clearTimeout(wsTimeoutTimer);
-      stopWsKeepalive();
       setupReady=false;
       const wasConn=connected; disc();
       if(!userDisconnected) health('err','WS chiuso ('+e.code+')');
@@ -2277,17 +2259,6 @@ async function conn(){
   }
 }
 
-function startWsKeepalive(){
-  // NB: NON inviamo nulla a livello applicativo.
-  // Inviare {realtimeInput:{}} viene interpretato da Gemini come "fine turno utente"
-  // (equivalente implicito di audioStreamEnd), il che ABORTISCE i turni in corso ogni 30s.
-  // Il keep-alive WebSocket è già gestito dal browser a livello protocollo (PING/PONG).
-  // Lasciamo la funzione per compatibilità ma è no-op.
-  stopWsKeepalive();
-}
-function stopWsKeepalive(){
-  if(wsKeepaliveInterval){ clearInterval(wsKeepaliveInterval); wsKeepaliveInterval=null; }
-}
 
 // ═══════════════════════════════════════════════════════════════
 // SCREEN WAKE LOCK — critico su Android (impatto principale del porting)
@@ -2518,9 +2489,6 @@ function pcmToBase64(pcm){
   return btoa(binary);
 }
 
-let vadWasActive=false;    // true se nell'ultimo chunk eravamo sopra soglia
-let vadSilenceFrames=0;    // frame consecutivi sotto soglia dopo parlato
-const VAD_SILENCE_FRAMES_MANUAL=20; // ~500ms con chunk da 40ms — doc dice "almeno 500ms"
 // Soglia per droppare chunk: con 25 chunk/sec a ~3KB l'uno servono ~75KB/sec di banda costante.
 // 80KB era troppo basso (scattava al primo micro-lag). 512KB = ~7 secondi di audio buffered,
 // molto più tollerante con lag temporanei della rete WiFi in fiera.
@@ -3125,7 +3093,6 @@ function disc(clearHandle=false){
   connected=false; setupReady=false;
   stopVideoStream(); // ferma streaming video prima di chiudere WS
   clearTimeout(wsTimeoutTimer);
-  stopWsKeepalive();
   // FIX BUG CRITICO: azzeriamo TUTTI gli handler prima di close(), non solo onclose.
   // Su iOS Safari ws.close() può impiegare 100-500ms; in quella finestra possono
   // arrivare messaggi (setupComplete, audio chunk) che riassegnerebbero connected=true
@@ -3145,8 +3112,6 @@ function disc(clearHandle=false){
     workletNode=null;
   }
   // NB: NON stoppiamo i tracks del mic — sharedMicStream è condiviso col VU monitor.
-  // Solo dissociamo il riferimento locale (le tracks restano vive per il VU).
-  micStream=null;
   // audioCtx === vuCtx normalmente, quindi non lo chiudiamo
   if(audioCtx&&audioCtx!==vuCtx){try{audioCtx.close();}catch{}}
   audioCtx=null; analyser=vuAnalyser;
@@ -3161,7 +3126,6 @@ function disc(clearHandle=false){
   turnRecentlyComplete=true; // STEP 5: reset re-buffering al disconnect
   turnAudioStarted=false;    // FIX A16 (STEP 6): reset stato turno al disconnect
   if(turnEndTimer){ clearTimeout(turnEndTimer); turnEndTimer=null; }
-  vadWasActive=false; vadSilenceFrames=0;
   manualVadActive=false; manualVadSilenceStart=null; manualVadFramesSpeaking=0;
   robotSpeaking=false; autoMuteSuspended=false;
   micReleasePending=false; interactionBusy=false;
@@ -3186,8 +3150,7 @@ function disc(clearHandle=false){
     if(vuRaf){try{cancelAnimationFrame(vuRaf);}catch{} vuRaf=null;}
     // FIX v-meter: il loop di disegno è appena stato fermato, quindi nessun frame
     // ridisegnerà la barra e resterebbe "frizzata" sull'ultima lettura. La azzeriamo
-    // esplicitamente qui (segmenti spenti + testo a 0%), come dopo un CONNETTI pulito.
-    vuDisplayPct=0;
+    // esplicitamente qui (segmenti spenti + testo a -∞ dB), come dopo un CONNETTI pulito.
     if(vuEl){ for(let _i=0;_i<vuEl.children.length;_i++) vuEl.children[_i].className='seg'; }
     { const _rv=document.getElementById('rmsVal'); if(_rv){ _rv.textContent='-∞ dB'; _rv.className='rms-val'; } }
     vuLevelDb=-100;
@@ -4039,7 +4002,6 @@ function toggleMute(){
         ws.send(JSON.stringify({realtimeInput:{audioStreamEnd:true}}));
       }
     }catch{}
-    vadWasActive=false;
   }
 }
 
@@ -4189,8 +4151,6 @@ function exportBackup(){
     // ═══ MULTI-CONOSCENZA (STEP 2): lista completa + nomi attivi ═══
     try{const v=localStorage.getItem(LS_KNOW_LIST); if(v) backup.data.knowledgeList=JSON.parse(v);}catch(e){}
     try{const v=localStorage.getItem(LS_KNOW_ACTIVE); if(v) backup.data.activeKnowNames=JSON.parse(v);}catch(e){}
-    // Soglia rumore
-    try{const v=localStorage.getItem(LS_NOISE_GATE); if(v) backup.data.noiseGate=parseInt(v);}catch(e){}
     // Frame rate video
     try{const v=localStorage.getItem(LS_VID_FPS); if(v) backup.data.vidFps=parseFloat(v);}catch(e){}
     // Modalità cattura video (continuous | voice)
@@ -4288,13 +4248,7 @@ function importBackup(inp){
           imported.push(valid.length+' foto riconoscimento');
         }catch(e){dbg('❌ import facePhotos: '+e.message);}
       }
-      // Soglia rumore
-      // Soglia rumore: chiave conservata per retro-compatibilità dei backup,
-      // ma lo slider è stato rimosso (causava blocco del VAD gate).
-      // Il valore viene scritto in localStorage ma non più letto da nessun codice attivo.
-      if(typeof d.noiseGate === 'number' && d.noiseGate >= 0 && d.noiseGate <= 150){
-        try{localStorage.setItem(LS_NOISE_GATE, String(d.noiseGate));}catch(e){}
-      }
+      // (la vecchia voce noiseGate dei backup precedenti viene semplicemente ignorata)
       // Frame rate video
       if(typeof d.vidFps === 'number' && d.vidFps >= 0.2 && d.vidFps <= 1.0){
         try{
@@ -4773,10 +4727,6 @@ function tickTimer(){
 // ═══════════════════════════════════════════════════════════════
 // COSTO
 // ═══════════════════════════════════════════════════════════════
-function addTok(u){
-  const ai=u.input_token_details||{},ao=u.output_token_details||{};
-  // token contati direttamente in onMsg per Gemini
-}
 function renderCost(){
   const P=PRICES[document.getElementById('selModel').value]||PRICES[DEFAULT_MODEL];
   // Output mostrato = totale confermato (tok.ao) + stima del turno in corso (aoEstimateTurn).
