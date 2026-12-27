@@ -1553,10 +1553,14 @@ let interviewOpenedAt = 0;
 let interviewWaiting = false;   // RISPONDI premuto: in attesa della risposta del robot
 let interviewWaitTimer = null;
 let interviewLastMinLog = 0;
+// Ultima persona annunciata al robot: la nota parte solo quando la persona cambia
+// (con la nota a ogni domanda il robot ripeteva il nome in ogni risposta).
+let interviewLastWho = '';
 function isInterviewSession(){ return connected && setupReady && sessionVadMode==='interview'; }
 function fmtDur(ms){ const t=Math.max(0,Math.round(ms/1000)); return Math.floor(t/60)+':'+String(t%60).padStart(2,'0'); }
 function interviewReset(){
   interviewOpen=false; interviewOpenedAt=0; interviewWaiting=false;
+  interviewLastWho=''; // nuova connessione: alla prima domanda il nome si ridice
   if(interviewWaitTimer){ clearTimeout(interviewWaitTimer); interviewWaitTimer=null; }
   updInterviewUI();
 }
@@ -1567,13 +1571,17 @@ function interviewAnswer(slot){
   if(!interviewOpen){ toast('👂 Ascolto non ancora aperto'); return; }
   if(!ws || ws.readyState!==WebSocket.OPEN) return;
   const who = interviewNames[slot].trim();
+  // Nota solo quando cambia la persona: finché premi lo stesso nome il robot sa già
+  // con chi sta parlando (e non ripete il nome a ogni risposta).
+  const sendNote = !!who && who !== interviewLastWho;
   try{
-    // Chi ha fatto la domanda: nota testuale dentro il turno, poi chiusura del turno
-    if(who) ws.send(JSON.stringify({realtimeInput:{text:'[Regia] L\'ultima domanda te l\'ha fatta: '+who+'. Rispondi a questa persona.'}}));
+    // Chi sta parlando: nota testuale dentro il turno, poi chiusura del turno
+    if(sendNote) ws.send(JSON.stringify({realtimeInput:{text:'[Regia] Ora ti sta parlando: '+who.replace(/[.\s]+$/,'')+'.'}}));
     ws.send(JSON.stringify({realtimeInput:{activityEnd:{}}}));
   }catch(e){ dbg('❌ RISPONDI: '+e.message); return; }
+  interviewLastWho = who; // pulsante senza nome = persona non indicata: il prossimo nome si ridice
   if(who){ try{ addMsg('🎤 Turno a '+who,'sys'); }catch{} }
-  dbg('🎤 RISPONDI'+(who?' a '+who+' (pulsante '+(slot+1)+')':'')+' · turno chiuso dopo '+fmtDur(Date.now()-interviewOpenedAt)+' di ascolto → il robot risponde');
+  dbg('🎤 RISPONDI'+(who?' a '+who+' (pulsante '+(slot+1)+(sendNote?', nome comunicato':', stessa persona: nessuna nota')+')':'')+' · turno chiuso dopo '+fmtDur(Date.now()-interviewOpenedAt)+' di ascolto → il robot risponde');
   interviewOpen=false; interviewWaiting=true;
   if(interviewWaitTimer) clearTimeout(interviewWaitTimer);
   interviewWaitTimer=setTimeout(()=>{
@@ -5168,9 +5176,11 @@ function buildSystemPrompt(){
   const intMode = (connected && setupReady) ? sessionVadMode : (document.getElementById('selVad')?.value||'');
   const interviewRules = (intMode==='interview')
     ? '\n\n---\nMODALITÀ INTERVISTA: ascolti una conversazione tra più persone e parli solo quando ti viene dato il turno. '
-      +'A volte, insieme al turno, ricevi una nota che inizia con [Regia] e dice chi ti ha fatto l\'ultima domanda: '
-      +'rispondi a QUELLA persona e alla SUA domanda, chiamandola per nome se è naturale. '
-      +'Non leggere, non ripetere e non citare mai la nota. Se la nota non c\'è, rispondi a chi ti ha appena parlato.'
+      +'Quando cambia la persona che ti fa le domande ricevi una nota che inizia con [Regia] e ti dice il suo nome: '
+      +'da quel momento sai con chi stai parlando, finché una nuova nota non indica un\'altra persona. '
+      +'È un\'informazione che conosci davvero, come se l\'avessi riconosciuta: se ti chiedono con chi stai parlando, dillo tranquillamente. '
+      +'Rispondi sempre all\'ultima domanda di quella persona. Usa il suo nome con naturalezza: quando cambia interlocutore o ogni tanto, NON in ogni risposta. '
+      +'Non pronunciare mai la nota, le parentesi o la parola "regia".'
     : '';
   const actives=knowList.filter(k=>activeKnowNames.includes(k.name));
   if(!actives.length) return base+visionRules+interviewRules;
