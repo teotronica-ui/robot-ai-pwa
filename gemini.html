@@ -51,10 +51,9 @@
     #btnConn{width:100%;padding:18px;border:none;border-radius:11px;cursor:pointer;font-family:var(--sans);font-size:1.25rem;font-weight:900;letter-spacing:3px;background:linear-gradient(135deg,var(--green),#2563eb);color:#fff;box-shadow:0 0 28px rgba(79,138,255,.28);transition:all .2s}
     #btnConn:active{transform:scale(.97)}
     .ans-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
-    .ans-grid.one{grid-template-columns:1fr}
     .ans-btn{width:100%;padding:15px 8px;border:none;border-radius:11px;cursor:pointer;font-family:var(--sans);font-size:1rem;font-weight:900;letter-spacing:1px;background:linear-gradient(135deg,#f59e0b,#ea580c);color:#fff;box-shadow:0 0 22px rgba(245,158,11,.3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .ans-grid.one .ans-btn{font-size:1.15rem;letter-spacing:2px;padding:16px}
     .ans-btn:disabled{opacity:.4;cursor:default;box-shadow:none}
+    .int-edit{font-family:var(--mono);font-size:.64rem;color:#f59e0b;text-align:center;margin-top:5px;cursor:pointer;text-decoration:underline}
     .int-state{font-family:var(--mono);font-size:.62rem;color:var(--muted);text-align:center;margin-top:5px}
     #btnConn.off{background:linear-gradient(135deg,var(--red),#cc1a1a);color:#fff;box-shadow:0 0 28px rgba(255,61,61,.3)}
     #btnConn:disabled{opacity:.5;cursor:not-allowed;transform:none}
@@ -253,16 +252,17 @@
   </div>
   <div class="state" id="stLbl">● IDLE</div>
   <div class="charinfo" id="charInfo">— nessun personaggio —</div>
-  <!-- Modalità Intervista: il robot risponde solo quando premi un pulsante.
-       I nomi si cambiano nel pannello Intervista (VAD Mode): pulsante 1 senza nome = RISPONDI generico,
-       pulsanti 2-4 visibili solo se hanno un nome. Tasti: 1-4 (1 anche PagGiù / → / F2, 2 anche PagSu / ←). -->
-  <div class="ans-grid one" id="ansGrid" style="display:none">
+  <!-- Modalità Intervista: il robot risponde solo quando premi un pulsante (sempre tutti e 4).
+       I nomi si cambiano con "✏️ cambia i nomi" (pannello Intervista, sotto VAD Mode); senza nome il
+       pulsante dà il turno senza dire chi ha chiesto. Tasti: 1-4 (1 anche PagGiù / → / F2, 2 anche PagSu / ←). -->
+  <div class="ans-grid" id="ansGrid" style="display:none">
     <button class="ans-btn" id="btnAnswer" onclick="interviewAnswer(0)" disabled>🎤 RISPONDI</button>
-    <button class="ans-btn" id="btnAnswer2" onclick="interviewAnswer(1)" disabled style="display:none"></button>
-    <button class="ans-btn" id="btnAnswer3" onclick="interviewAnswer(2)" disabled style="display:none"></button>
-    <button class="ans-btn" id="btnAnswer4" onclick="interviewAnswer(3)" disabled style="display:none"></button>
+    <button class="ans-btn" id="btnAnswer2" onclick="interviewAnswer(1)" disabled>🎤 Pulsante 2</button>
+    <button class="ans-btn" id="btnAnswer3" onclick="interviewAnswer(2)" disabled>🎤 Pulsante 3</button>
+    <button class="ans-btn" id="btnAnswer4" onclick="interviewAnswer(3)" disabled>🎤 Pulsante 4</button>
   </div>
   <div class="int-state" id="intState" style="display:none">—</div>
+  <div class="int-edit" id="intEdit" style="display:none" onclick="openInterviewNames()">✏️ cambia i nomi dei pulsanti</div>
 </div>
 
 <!-- VU + CHAT -->
@@ -668,16 +668,18 @@
       Se dopo RISPONDI non parla entro 15 s, l'ascolto si riapre.<br>
       <span style="color:var(--text)">Vale dalla prossima connessione.</span>
     </div>
+    <div id="intNamesBox" style="border-radius:8px;transition:box-shadow .3s">
     <div style="font-size:.7rem;font-weight:700;margin-top:12px">🏷 Nomi sui pulsanti <span style="font-weight:400;color:var(--muted);font-size:.62rem">· chi fa la domanda · si cambiano anche a sessione aperta</span></div>
     <div class="r2" style="margin-top:6px">
       <div class="f"><label>Pulsante 1 · tasto 1 / PagGiù / →</label><input type="text" id="intName1" maxlength="40" placeholder="vuoto = RISPONDI" oninput="setInterviewName(0,this.value)"></div>
-      <div class="f"><label>Pulsante 2 · tasto 2 / PagSu / ←</label><input type="text" id="intName2" maxlength="40" placeholder="vuoto = nascosto" oninput="setInterviewName(1,this.value)"></div>
+      <div class="f"><label>Pulsante 2 · tasto 2 / PagSu / ←</label><input type="text" id="intName2" maxlength="40" placeholder="vuoto = Pulsante 2" oninput="setInterviewName(1,this.value)"></div>
     </div>
     <div class="r2">
-      <div class="f"><label>Pulsante 3 · tasto 3</label><input type="text" id="intName3" maxlength="40" placeholder="vuoto = nascosto" oninput="setInterviewName(2,this.value)"></div>
-      <div class="f"><label>Pulsante 4 · tasto 4</label><input type="text" id="intName4" maxlength="40" placeholder="vuoto = nascosto" oninput="setInterviewName(3,this.value)"></div>
+      <div class="f"><label>Pulsante 3 · tasto 3</label><input type="text" id="intName3" maxlength="40" placeholder="vuoto = Pulsante 3" oninput="setInterviewName(2,this.value)"></div>
+      <div class="f"><label>Pulsante 4 · tasto 4</label><input type="text" id="intName4" maxlength="40" placeholder="vuoto = Pulsante 4" oninput="setInterviewName(3,this.value)"></div>
     </div>
-    <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);line-height:1.5">Premendo un pulsante con nome, il robot sa chi ha fatto l'ultima domanda e risponde a quella persona (es. "Simon Cowell" o "Mario Rossi, TG1").</div>
+    <div style="font-size:.6rem;color:var(--muted);font-family:var(--mono);line-height:1.5">Premendo un pulsante con nome, il robot sa chi ha fatto l'ultima domanda e risponde a quella persona (es. "Simon Cowell" o "Mario Rossi, TG1"). Un pulsante senza nome dà solo il turno.</div>
+    </div>
   </div>
 </div>
 
@@ -1523,8 +1525,8 @@ let manualVadSilenceStart=null;  // timestamp inizio silenzio (per attendere sil
 // né audioStreamEnd (farebbero rispondere il robot senza il tuo comando).
 // Tasti (tastiera o telecomando Bluetooth / ESP32) → pulsante 1-4
 const INTERVIEW_KEYMAP = {'1':0,'PageDown':0,'ArrowRight':0,'F2':0, '2':1,'PageUp':1,'ArrowLeft':1, '3':2, '4':3};
-// Nomi sui pulsanti (27/12/2026): chi fa la domanda. Pulsante 1 senza nome = RISPONDI
-// generico; 2-4 visibili solo con un nome. Il nome arriva al robot come testo DENTRO il
+// Nomi sui pulsanti (27/12/2026): chi fa la domanda. I 4 pulsanti sono sempre visibili;
+// senza nome danno solo il turno (RISPONDI generico). Il nome arriva al robot come testo DENTRO il
 // turno di ascolto, subito prima di activityEnd: stesso canale dell'audio (ordine
 // garantito) e, con il VAD manuale, il testo da solo non fa partire una risposta
 // (riferimento API: a VAD disattivato servono i segnali di attività).
@@ -1536,7 +1538,15 @@ function setInterviewName(i, v){
   try{ localStorage.setItem(LS_INTERVIEW_NAMES, JSON.stringify(interviewNames)); }catch{}
   updInterviewUI();
 }
-function interviewSlotVisible(i){ return i===0 || !!interviewNames[i].trim(); }
+function interviewSlotVisible(i){ return i>=0 && i<4; } // sempre tutti e 4
+// "✏️ cambia i nomi": porta in vista i campi dei nomi e li evidenzia un attimo
+function openInterviewNames(){
+  const box=document.getElementById('intNamesBox'); if(!box) return;
+  const p=document.getElementById('pIntVad'); if(p) p.style.display='';
+  try{ box.scrollIntoView({behavior:'smooth', block:'center'}); }catch{ try{ box.scrollIntoView(); }catch{} }
+  box.style.boxShadow='0 0 0 2px #f59e0b';
+  setTimeout(()=>{ box.style.boxShadow=''; }, 1800);
+}
 const INTERVIEW_NO_REPLY_MS = 15000;  // nessuna risposta entro 15 s → ascolto riaperto
 let interviewOpen = false;      // turno di ascolto aperto (activityStart inviato)
 let interviewOpenedAt = 0;
@@ -1553,7 +1563,6 @@ function interviewReset(){
 function interviewAnswer(slot){
   slot = (slot|0);
   if(!isInterviewSession()){ toast('🎤 RISPONDI funziona in modalità Intervista, a robot connesso'); return; }
-  if(!interviewSlotVisible(slot)){ toast('Pulsante '+(slot+1)+' senza nome: impostalo nel pannello Intervista'); return; }
   if(interviewWaiting || robotSpeaking){ toast('🗣 Sta già rispondendo'); return; }
   if(!interviewOpen){ toast('👂 Ascolto non ancora aperto'); return; }
   if(!ws || ws.readyState!==WebSocket.OPEN) return;
@@ -1585,6 +1594,7 @@ function updInterviewUI(){
   const show = (mode==='interview');
   grid.style.display = show ? '' : 'none';
   if(st) st.style.display = show ? '' : 'none';
+  const ed=document.getElementById('intEdit'); if(ed) ed.style.display = show ? '' : 'none';
   if(!show) return;
   let txt, en=false;
   const vis=[0,1,2,3].filter(interviewSlotVisible);
@@ -1596,14 +1606,13 @@ function updInterviewUI(){
       +(vis.length>1 ? 'tasti '+vis.map(i=>i+1).join(' ') : 'RISPONDI = PagGiù / → / F2');
   }
   else txt='👂 apertura ascolto…';
-  grid.classList.toggle('one', vis.length===1);
   [0,1,2,3].forEach(i=>{
     const b=document.getElementById(i ? 'btnAnswer'+(i+1) : 'btnAnswer');
     if(!b) return;
     const v=vis.includes(i);
     b.style.display = v ? '' : 'none';
     const nm=interviewNames[i].trim();
-    const lbl='🎤 '+(nm || 'RISPONDI');
+    const lbl='🎤 '+(nm || (i===0 ? 'RISPONDI' : 'Pulsante '+(i+1)));
     if(b.textContent!==lbl) b.textContent=lbl;
     b.title='Tasto '+(i+1);
     b.disabled=!en;
